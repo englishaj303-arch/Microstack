@@ -1,0 +1,48 @@
+MicroStack - přehled verzí
+==========================
+
+0.4.0  Přetažení souborů: snímky, složky (podsložky = dlaždice) i projekt .mstack lze přetáhnout
+       z Průzkumníka přímo do okna; přidávají se do seznamu, duplicity se přeskočí.
+       Označená okna: nad pohledy jsou barevné štítky ZDROJ – původní snímek (název, pořadí,
+       rozměr) a VÝSLEDEK (název, rozměr, bitová hloubka); prázdná okna mají text s návodem.
+       Vzhled podle Helicon Focus: střední šedá, panel nástrojů s ikonami (otevřít, okna vedle
+       sebe / pod sebou / jen výsledek, zelené Vyrenderovat, nápověda), seznam snímků
+       s miniaturami, názvem a datem, tlačítka pod seznamem (přidat, odebrat, vyprázdnit,
+       posun nahoru/dolů), tlačítka uložit a nastavení u filmstripu, v dolní liště zoom
+       (1:1, přizpůsobit, − / posuvník / +) a nápovědy při najetí myší. Nová nabídka Nápověda.
+       Oprava: ikony se při chybě vždy dokreslí (jinak mohl Qt spadnout).
+0.3.2  Oprava spouštěče start.bat: s novým správcem Pythonu (Python Install Manager) hlásil
+       „nalezen Python 3.13“, i když nainstalovaný nebyl, a pak pokračoval s neexistujícím
+       prostředím. Spouštěč nyní každého kandidáta opravdu spustí a přečte jeho verzi,
+       po vytvoření .venv ověří, že existuje, a vypíše, který Python používá.
+0.3.1  Bezpečnost: tah štětce z projektu už nemůže zablokovat program (razítkuje se jen úsek
+       uvnitř plátna, omezeny souřadnice i celkový počet bodů); projekt .mstack už nenastavuje
+       složku cache ani limity paměti, kontroluje cestu k flatfieldu, omezuje velikost mřížky
+       (100 řádků/sloupců, 1000 dlaždic), ruční posuny (±10 000 px), počet položek archivu
+       a poloměr/vyhlazení. Závislosti mají horní meze verzí.
+       Chyby: ukládání nezahazuje část názvu u souboru s tečkou (např. vysledek_0.5);
+       „Uložit vše“ se zeptá před přepsáním; Auto-Grid odmítne nesouvisející snímky
+       (práh spolehlivosti 0,45), ukáže spolehlivost a zjištěnou mřížku a při nejistotě
+       varuje; při první instalaci se zapisují i pády Qt (faulthandler); poškozený
+       settings.json / calibrations.json se zazálohuje jako .bad; CMYK TIFF se odmítne
+       s vysvětlením; NaN v obraze nevyvolá varování; zoom umožní oddálit i velmi velké
+       mozaiky; start.bat nezavírá okno cmd, ze kterého byl spuštěn.
+       Rozhraní: panely mají posuvníky (nejmenší výška okna 481 px místo 974), nastavení
+       jsou česky a s nápovědami, seznam snímků je větší a ukazuje „Tile_1 (3/5)“, při zavření
+       se program zeptá na neuložené výstupy, výstup lze odebrat (Delete / pravé tlačítko),
+       Esc vypne štětec, kruh ukazuje velikost štětce, mřížka se zapíná jako 2×2, dávka má
+       srozumitelné volby režimu, zamyká nepoužitá pole, odebírá více řádků a varuje před
+       přepsáním dřívějších výsledků, F9 hlásí prázdnou dlaždici, dialog Otevřít nabízí .bmp.
+0.3.0  Spouštění na Windows: start.bat / start.sh (vytvoří .venv, doinstaluje knihovny podle
+       otisku requirements.txt, offline složka wheels, volba MICROSTACK_PYTHON), NAVOD.txt.
+       Diagnostika: --version, --check; chyby a pády se zapisují do microstack.log
+       (%APPDATA%\MicroStack) a ukážou v dialogu. Verze v záhlaví okna. Předvolby a profily
+       se ukládají do uživatelské složky programu (MICROSTACK_CONFIG_DIR ji lze změnit).
+0.2.0  Tón (histogram, černý/bílý bod, gama, kontrast), Auto-Grid (rozměry, pořadí
+       a překryv z obsahu; neúplné obdélníky), ruční posun dlaždic, sledování složky kamery
+       (live capture), multi-band prolnutí švů, výškový profil a hillshade z hloubkové mapy,
+       záznam a přehrání tahů retuše v .mstack.
+0.1.0  Opravy po revizi: šedotónové náhledy, 2kanálové TIFFy, přepálení uint16 dlaždic
+       v mřížce, průběh skládání, flatfield pro tmavé pozadí, rychlé storno při více procesech,
+       --bits, projekt .mstack z dávky, ukládání rozpracovaného kalibračního profilu, strom
+       dlaždic s hromadným zaškrtnutím, zamčená bitová hloubka u JPEG.

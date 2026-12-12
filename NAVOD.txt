@@ -1,0 +1,99 @@
+MicroStack 0.4.0 - návod ke spuštění
+====================================
+
+Co to je
+  Program pro skládání ostrých snímků (focus stacking) a mozaik z mikroskopu a makra.
+  Okno programu je klasická desktopová aplikace (Qt / PySide6). Všechno se zpracovává
+  na vašem počítači, nic se neposílá na internet.
+
+Požadavky
+  - Windows 10 nebo 11 (funguje i Linux a macOS), internet při prvním spuštění.
+  - Python 3.10 nebo novější z https://www.python.org/downloads/
+    Doporučuji verzi 3.12 nebo 3.13. Úplně nejnovější Python někdy nemá hotové balíčky
+    PySide6 (instalace pak skončí hláškou "No matching distribution").
+    Při instalaci ZAŠKRTNĚTE "Add python.exe to PATH".
+    Python z Microsoft Store nepoužívejte, často nefunguje s virtuálním prostředím.
+
+Spuštění na Windows (doporučený postup)
+  1. Rozbalte ZIP do složky, nejlépe s krátkou cestou bez diakritiky, např. C:\MicroStack
+     (diakritika v cestě obvykle funguje, ale při potížích je to první věc k vyzkoušení).
+  2. Dvojklikněte na start.bat.
+  3. Při PRVNÍM spuštění se ve složce vytvoří .venv a nainstalují se knihovny
+     (numpy, OpenCV, tifffile, PySide6). Trvá to několik minut a potřebuje internet.
+     Černé okno nezavírejte. Příště se spustí během vteřiny.
+  4. Otevře se okno MicroStack. Černé okno konzole zůstane na pozadí a po zavření
+     programu se zavře samo. Když se něco nepovede, zůstane otevřené s chybou.
+
+  Nepoužívejte "activate" ani PowerShell skripty. start.bat to nepotřebuje, takže vás
+  nezablokuje zásada spouštění skriptů (chyba "running scripts is disabled").
+
+Kontrola, že vše funguje
+  Z příkazové řádky (cmd) ve složce programu:
+      start.bat --check
+  Program otevře okno bez zobrazení a vypíše verze knihoven a výsledek ("OK: ...").
+  Při chybě vypíše podrobnosti a uloží je do logu.
+      start.bat --version     vypíše číslo verze
+
+Kde jsou data programu
+  Předvolby, profily kalibrace a log:   %APPDATA%\MicroStack
+  (Linux: ~/.config/MicroStack, macOS: ~/Library/Application Support/MicroStack)
+  Jinou složku lze zadat proměnnou prostředí MICROSTACK_CONFIG_DIR.
+  Soubor microstack.log vzniká při pádu nebo chybě. Pošlete ho s popisem problému.
+
+Rychlý začátek v programu
+  Snímky přidáte přetažením z Průzkumníka přímo do okna: soubory, složky (podsložky se
+  stanou dlaždicemi) i uložený projekt .mstack. Vlevo je ZDROJ (snímek vybraný v seznamu),
+  vpravo VÝSLEDEK (výstup vybraný ve filmstripu dole). Ctrl+R vyrenderuje, F1 ukáže zkratky.
+  1. Soubor -> Otevřít složku (dlaždice): složka, jejíž podsložky jsou dlaždice (Tile_1, Tile_2...),
+     nebo Otevřít snímky pro jednu dlaždici.
+  2. Záložka Skládání: metoda A / B / C, případně mřížka (Skládání dlaždic, nebo
+     Zjistit mřížku automaticky) a Vyrenderovat.
+  3. Záložky: Skládání, Retuš (štětec), Tón (jas, gama), Dlaždice (ruční posun),
+     Hloubka (profil, reliéf), Text a měřítko, Ukládání.
+     Esc vypne štětec a ostatní režimy, Delete odebere vybraný výstup z filmstripu.
+  4. Soubor -> Sledovat složku: sledování složky, do které ukládá kamera (F8 další dlaždice,
+     F9 rychlý náhled).
+
+Příkazová řádka bez okna (z virtuálního prostředí)
+      .venv\Scripts\python.exe -m microstack.cli .\data --mode folders --method C --out .\vysledek
+      .venv\Scripts\python.exe -m microstack.cli .\data --grid auto --blend multiband
+  Všechny volby: ...cli --help
+
+Řešení problémů
+  "Python nebyl nalezen" / "nelze spustit"
+      Nainstalujte Python z python.org a zaškrtněte Add python.exe to PATH. Otevřete
+      nové okno. Jiný Python lze vynutit (cesta bez uvozovek):
+          set MICROSTACK_PYTHON=C:\cesta\python.exe
+      a pak start.bat. Spouštěč při startu vypíše, který Python používá.
+  "No runtime installed that matches 3.13. Try running py install 3.13"
+      Máte nový Python Install Manager (příkaz py) bez nainstalované verze Pythonu.
+      Zobrazení nainstalovaných verzí:  py list
+      Instalace:  py install 3.12      (nebo použijte instalátor z python.org)
+      Od verze 0.3.2 spouštěč takové verze přeskočí a hledá dál.
+  Prostředí .venv je rozbité nebo zbylo po neúspěšné instalaci
+      Smažte složku .venv a spusťte start.bat znovu.
+  Instalace knihoven selhala
+      Zkontrolujte internet, proxy a firewall. Smažte složku .venv a spusťte znovu.
+      Hláška "No matching distribution found for PySide6" znamená, že váš Python
+      je příliš nový nebo 32bitový. Nainstalujte 64bitový Python 3.12 nebo 3.13.
+  "DLL load failed" při startu okna
+      Nainstalujte "Microsoft Visual C++ Redistributable 2015-2022 (x64)" z webu Microsoftu.
+  Okno se neotevře, nebo program spadne
+      Spusťte start.bat --check a pošlete výpis z okna spolu se souborem microstack.log.
+  Windows SmartScreen / antivirus hlásí upozornění
+      Program nic nestahuje ani neodesílá, zdrojové kódy jsou čitelné.
+      Knihovny se stahují jen z pypi.org při instalaci.
+  Chyba "running scripts is disabled on this system" v PowerShellu
+      Používejte start.bat (dvojklik), nebo cmd. Jen pro aktuální okno PowerShellu
+      lze: Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+
+Offline instalace (počítač bez internetu)
+  Na počítači s internetem a STEJNÝM systémem a verzí Pythonu spusťte:
+      pip download -r requirements.txt -d wheels
+  Složku "wheels" zkopírujte vedle start.bat. Spouštěč ji pak použije.
+
+Aktualizace na novější verzi
+  Rozbalte novou verzi do nové složky a spusťte start.bat. Předvolby a profily
+  zůstávají v %APPDATA%\MicroStack, takže se přenesou samy. Složku .venv staré verze
+  není třeba kopírovat; vytvoří se znovu. Změní-li se requirements.txt, spouštěč
+  sám doinstaluje, co chybí.
