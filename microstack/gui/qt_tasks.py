@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, QRunnable, Signal, Slot
 
+from ..i18n import tr
 from ..tasks import Cancelled, CancelToken
 
 
@@ -30,7 +31,7 @@ class Worker(QRunnable):
         try:
             result = self.fn(progress, self.cancel)
         except Cancelled:
-            self.signals.failed.emit("Úloha byla zrušena.")
+            self.signals.failed.emit(tr("Úloha byla zrušena."))
         except Exception as exc:  # noqa: BLE001 – hranice vlákna: chyba se předá GUI
             self.signals.failed.emit(f"{type(exc).__name__}: {exc}")
         else:

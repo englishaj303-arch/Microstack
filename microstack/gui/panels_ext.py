@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..depth import Profile
+from ..i18n import tr
 from .panels import _slider_spin
 from .tile_pyramid import Tone
 
@@ -65,14 +66,14 @@ class TonePanel(QWidget):
     def __init__(self):
         super().__init__()
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Histogram (logaritmický):"))
+        lay.addWidget(QLabel(tr("Histogram (logaritmický):")))
         self.hist = HistogramWidget()
         lay.addWidget(self.hist)
         form = QFormLayout()
         box, self.black = _slider_spin(0, 99, 0, " %")
-        form.addRow("Černý bod:", box)
+        form.addRow(tr("Černý bod:"), box)
         box, self.white = _slider_spin(1, 100, 100, " %")
-        form.addRow("Bílý bod:", box)
+        form.addRow(tr("Bílý bod:"), box)
         self.gamma_slider = QSlider(Qt.Orientation.Horizontal)
         self.gamma_slider.setRange(10, 500)
         self.gamma_slider.setValue(100)
@@ -87,7 +88,7 @@ class TonePanel(QWidget):
         rl.addWidget(self.gamma)
         form.addRow("Gamma:", row)
         box, self.contrast = _slider_spin(-100, 100, 0, " %")
-        form.addRow("Kontrast:", box)
+        form.addRow(tr("Kontrast:"), box)
         lay.addLayout(form)
         self.gamma_slider.valueChanged.connect(lambda v: self.gamma.setValue(v / 100))
         self.gamma.valueChanged.connect(lambda v: self.gamma_slider.setValue(round(v * 100)))
@@ -97,12 +98,12 @@ class TonePanel(QWidget):
         buttons = QHBoxLayout()
         auto = QPushButton("Auto")
         auto.clicked.connect(self.autoRequested.emit)
-        reset = QPushButton("Obnovit výchozí")
+        reset = QPushButton(tr("Obnovit výchozí"))
         reset.clicked.connect(self.reset)
         buttons.addWidget(auto)
         buttons.addWidget(reset)
         lay.addLayout(buttons)
-        note = QLabel("Úpravy mění jen zobrazení; ukládaná data zůstávají beze změny.")
+        note = QLabel(tr("Úpravy mění jen zobrazení; ukládaná data zůstávají beze změny."))
         note.setWordWrap(True)
         lay.addWidget(note)
         lay.addStretch(1)
@@ -114,6 +115,11 @@ class TonePanel(QWidget):
         return Tone(black, white, self.gamma.value(), self.contrast.value() / 100)
 
     def _changed(self, *_args) -> None:
+        if self.black.value() >= self.white.value():   # posuvníky se nesmějí překřížit
+            if self.sender() is self.white:
+                self.black.setValue(self.white.value() - 1)
+            else:
+                self.white.setValue(self.black.value() + 1)
         tone = self.tone()
         self.hist_markers(tone)
         self.toneChanged.emit(tone)
@@ -131,11 +137,11 @@ class TonePanel(QWidget):
         self.white.setValue(max(round(white * 100), black_pct + 1))
 
     def reset(self) -> None:
-        for widget, value in ((self.black, 0), (self.white, 100), (self.contrast, 0)):
-            widget.blockSignals(True)
-            widget.setValue(value)
-            widget.blockSignals(False)
-        self.gamma.setValue(1.0)          # tento signál vyvolá _changed
+        # signály se neblokují: přes ně se vracejí i táhla posuvníků
+        self.white.setValue(100)
+        self.black.setValue(0)
+        self.contrast.setValue(0)
+        self.gamma.setValue(1.0)
         self._changed()
 
 
@@ -150,11 +156,11 @@ class TilesPanel(QWidget):
     def __init__(self):
         super().__init__()
         lay = QVBoxLayout(self)
-        self.mode_button = QPushButton("Posun dlaždic (klikni na dlaždici v mozaice)")
+        self.mode_button = QPushButton(tr("Posun dlaždic (klikni na dlaždici v mozaice)"))
         self.mode_button.setCheckable(True)
         self.mode_button.toggled.connect(self.modeToggled.emit)
         lay.addWidget(self.mode_button)
-        self.tile_label = QLabel("Dlaždice: –")
+        self.tile_label = QLabel(tr("Dlaždice: –"))
         lay.addWidget(self.tile_label)
         pad = QGridLayout()
         self.arrows = {}
@@ -172,23 +178,23 @@ class TilesPanel(QWidget):
         self.step.setRange(1, 50)
         self.step.setValue(1)
         self.step.setSuffix(" px")
-        form.addRow("Krok:", self.step)
+        form.addRow(tr("Krok:"), self.step)
         lay.addLayout(form)
-        self.offset_label = QLabel("Posun: 0, 0 px")
+        self.offset_label = QLabel(tr("Posun: 0, 0 px"))
         lay.addWidget(self.offset_label)
         row = QHBoxLayout()
-        reset_tile = QPushButton("Reset dlaždice")
+        reset_tile = QPushButton(tr("Reset dlaždice"))
         reset_tile.clicked.connect(self.resetTileRequested.emit)
-        reset_all = QPushButton("Reset všech")
+        reset_all = QPushButton(tr("Reset všech"))
         reset_all.clicked.connect(self.resetAllRequested.emit)
         row.addWidget(reset_tile)
         row.addWidget(reset_all)
         lay.addLayout(row)
-        apply = QPushButton("Použít jako nový výstup")
+        apply = QPushButton(tr("Použít jako nový výstup"))
         apply.clicked.connect(self.applyRequested.emit)
         lay.addWidget(apply)
-        self.info = QLabel("Vyber výstup, který je mozaika sešitá mřížkou. Šipky na "
-                           "klávesnici posouvají vybranou dlaždici o jeden krok.")
+        self.info = QLabel(tr("Vyber výstup, který je mozaika sešitá mřížkou. Šipky na "
+                              "klávesnici posouvají vybranou dlaždici o jeden krok."))
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
         lay.addStretch(1)
@@ -197,8 +203,10 @@ class TilesPanel(QWidget):
         self.nudgeRequested.emit(dx * self.step.value(), dy * self.step.value())
 
     def set_selection(self, name: str | None, offset: tuple[float, float] = (0.0, 0.0)) -> None:
-        self.tile_label.setText(f"Dlaždice: {name}" if name else "Dlaždice: –")
-        self.offset_label.setText(f"Posun: {offset[0]:g}, {offset[1]:g} px")
+        self.tile_label.setText(tr("Dlaždice: {0}", name) if name else tr("Dlaždice: –"))
+        self.offset_label.setText(tr("Posun: {0:g}, {1:g} px",
+                                     offset[0],
+                                     offset[1]))
 
     def set_info(self, text: str) -> None:
         self.info.setText(text)
@@ -246,10 +254,10 @@ class DepthPanel(QWidget):
         self.z_step.setRange(0.0, 1000.0)
         self.z_step.setDecimals(3)
         self.z_step.setSuffix(" µm")
-        self.z_step.setSpecialValueText("neznámý")
-        form.addRow("Krok ostření (Z):", self.z_step)
+        self.z_step.setSpecialValueText(tr("neznámý"))
+        form.addRow(tr("Krok ostření (Z):"), self.z_step)
         lay.addLayout(form)
-        self.measure_button = QPushButton("Profil: klikni na dva body v obraze")
+        self.measure_button = QPushButton(tr("Profil: klikni na dva body v obraze"))
         self.measure_button.setCheckable(True)
         self.measure_button.toggled.connect(self.measureToggled.emit)
         lay.addWidget(self.measure_button)
@@ -258,21 +266,21 @@ class DepthPanel(QWidget):
         self.result = QLabel("")
         self.result.setWordWrap(True)
         lay.addWidget(self.result)
-        self.hillshade = QCheckBox("Zobrazit stínovaný reliéf (hillshade)")
+        self.hillshade = QCheckBox(tr("Zobrazit stínovaný reliéf (hillshade)"))
         self.hillshade.toggled.connect(lambda _on: self.hillshadeChanged.emit())
         lay.addWidget(self.hillshade)
         hform = QFormLayout()
         box, self.azimuth = _slider_spin(0, 359, 315, " °")
-        hform.addRow("Azimut světla:", box)
+        hform.addRow(tr("Azimut světla:"), box)
         box, self.altitude = _slider_spin(5, 90, 45, " °")
-        hform.addRow("Výška světla:", box)
+        hform.addRow(tr("Výška světla:"), box)
         box, self.z_scale = _slider_spin(1, 500, 50)
-        hform.addRow("Zvýraznění výšky:", box)
+        hform.addRow(tr("Zvýraznění výšky:"), box)
         lay.addLayout(hform)
         for widget in (self.azimuth, self.altitude, self.z_scale):
             widget.valueChanged.connect(lambda _v: self.hillshadeChanged.emit()
                                         if self.hillshade.isChecked() else None)
-        self.info = QLabel("Dostupné jen pro výstupy s hloubkovou mapou (metoda B).")
+        self.info = QLabel(tr("Dostupné jen pro výstupy s hloubkovou mapou (metoda B)."))
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
         lay.addStretch(1)

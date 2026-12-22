@@ -1,0 +1,35 @@
+MicroStack - licence použitých knihoven
+=======================================
+
+MicroStack je šířen pod licencí MIT (soubor LICENSE). Program používá níže uvedené
+knihovny třetích stran. Ty se do balíčku MicroStack NEKOPÍRUJÍ: instalují se samostatně
+(start.bat / start.sh nebo pip install -r requirements.txt) z PyPI a řídí se vlastními
+licencemi. Údaje jsou převzaté z metadat nainstalovaných balíčků (stav: prosinec 2026).
+
+  numpy                      BSD-3-Clause (a drobné části 0BSD, MIT, Zlib, CC0-1.0)
+                             https://numpy.org
+  opencv-python-headless     Apache-2.0 (kód OpenCV; kolo obsahuje i další knihovny,
+                             např. FFmpeg pod LGPL - viz licence uvnitř balíčku)
+                             https://opencv.org
+  tifffile                   BSD-3-Clause
+                             https://github.com/cgohlke/tifffile
+  imagecodecs                BSD-3-Clause (kolo obsahuje další kodeky pod vlastními licencemi,
+                             viz soubor LICENSE uvnitř balíčku)
+                             https://github.com/cgohlke/imagecodecs
+  PySide6 (Qt for Python)    LGPL-3.0-only nebo GPL-2.0-only nebo GPL-3.0-only (nebo
+                             komerční licence The Qt Company)
+                             https://doc.qt.io/qtforpython-6/
+
+Poznámky
+--------
+* PySide6 / Qt je pod LGPL. MicroStack ho nezahrnuje ani nemění, uživatel si ho instaluje
+  sám a může ho kdykoli nahradit jinou verzí. Pokud byste MicroStack distribuoval jako
+  samostatný balík s přibalenými knihovnami (např. PyInstaller), je třeba dodržet
+  podmínky LGPL (přiložit licenci a umožnit výměnu knihovny) nebo použít komerční
+  licenci Qt. Právní posouzení si v takovém případě nechte potvrdit.
+* Vzhled rozhraní se inspiruje programem Helicon Focus (uspořádání panelů), ale nebyl
+  převzat žádný jeho kód, ikona ani obrázek; všechny ikony MicroStack jsou kresleny
+  kódem. "Helicon Focus" je ochranná známka příslušného vlastníka a v MicroStack se
+  nepoužívá.
+* Licence jednotlivých knihoven se mohou v nových verzích změnit; platná je vždy ta,
+  která je součástí nainstalovaného balíčku (pip show <balíček>).

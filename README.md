@@ -1,10 +1,14 @@
-# MicroStack v0.4.0
+# MicroStack v0.4.3
+
+[English version](README.en.md)
 
 Focus stacking (metody A/B/C), zarovnání, flat-field, mřížkové skládání dlaždic v 16 bitech,
 kalibrace měřítka, projekty `.mstack`, dávkové zpracování, retuš, předvolby a GUI (PySide6).
 
 **Windows:** dvojklik na `start.bat` (vytvoří prostředí, nainstaluje knihovny, spustí GUI).
-Podrobný návod a řešení problémů: `NAVOD.txt`. Kontrola prostředí: `start.bat --check`.
+Podrobný návod a řešení problémů: `NAVOD.txt`.
+**Jazyk:** *Úpravy → Předvolby → Obecné → Jazyk / Language* (čeština / angličtina, platí po restartu);
+v příkazové řádce `--lang cs|en`. Kontrola prostředí: `start.bat --check`.
 
 ```
 start.bat                        # Windows;  Linux/macOS: ./start.sh
@@ -15,22 +19,15 @@ microstack ./data --sort-frames --memory-limit-mb 1500 --cache-dir D:/cache --sa
 microstack-gui                   # nebo: python -m microstack.gui.app
 ```
 
-## Novinky ve verzi 0.2.0
-
-- **Tón (živý náhled):** panel *Tone* s histogramem, černým/bílým bodem, gamou a kontrastem.
-  Mění jen zobrazení; ukládaná data (16 bitů) zůstávají beze změny. Tlačítko *Auto*.
-- **Auto-Grid:** `--grid auto` (CLI) nebo volba v panelu Rendering odhadne řádky, sloupce,
-  pořadí (raster/snake) a překryv z fázové korelace sousedů; zvládá neúplné obdélníky
-  (`GridSpec.cells`). Použitá mřížka se uloží do projektu.
-- **Posun dlaždic:** panel *Tiles* – klik na dlaždici, šipky ±krok px, živé přeskládání.
-  Posuny se ukládají do `.mstack` a použijí se při dalším renderu.
-- **Live capture:** *File → Watch folder* sleduje složku kamery; nové snímky jdou do aktuální
-  dlaždice (F8 = další dlaždice), po odmlce (nebo F9) se vyrenderuje náhled.
-- **Multi-band prolnutí:** `--blend multiband` (Laplaceova pyramida) vs. `softmax`.
-- **Depth:** panel *Depth* – profil podél úsečky (µm při zadaném kroku Z a kalibraci)
-  a stínovaný reliéf (hillshade) pro výstupy metody B.
-- **Retuše v projektu:** `.mstack` ukládá tahy štětce (JSON); po renderu se přehrají
-  bezeztrátově na výstup stejného názvu.
+## Hlavní funkce
+- **Tón:** histogram, černý/bílý bod, gama, kontrast. Mění jen zobrazení, ukládaná data ne.
+- **Auto-Grid:** `--grid auto` nebo *Zjistit mřížku automaticky*; odhadne řádky, sloupce,
+  pořadí a překryv, zvládá neúplné obdélníky.
+- **Dlaždice:** ruční posun dlaždic mozaiky s živým přeskládáním, ukládá se do `.mstack`.
+- **Sledování složky:** *Soubor → Sledovat složku* (F8 další dlaždice, F9 náhled).
+- **Hloubka:** výškový profil a stínovaný reliéf pro výstupy metody B.
+- **Retuš v projektu:** tahy štětce se po renderu přehrají na výstup stejného názvu.
+- **Multiband prolnutí:** `--blend multiband` místo výchozího `softmax`.
 
 ## Kontrola kvality
 ```
@@ -64,13 +61,13 @@ python tools_lint.py .       # offline náhrada (jen stdlib)
 | `calibration.py` | profily objektivů (JSON), kalibrace dvěma body, měřítko |
 | `project.py` | soubor `.mstack` (ZIP + JSON, bez rozbalování na disk) |
 | `batch.py` | fronta složek, chyba jedné úlohy nezastaví ostatní |
+| `i18n.py`, `i18n_en.py` | jazyk rozhraní: `tr()` a anglický slovník |
 | `pipeline.py` | seskupení, paralelní dlaždice, zrušení, mřížka, ukládání |
-| `gui/` | `tile_pyramid.py` (NumPy, testováno); okno, panely, dialogy Preferences a Batch, náhled (Qt, **netestováno**) |
+| `gui/` | `tile_pyramid.py` (NumPy, testováno); okno, panely, dialogy Preferences a Batch, náhled (Qt; testováno bez zobrazení) |
 
 ## Známá omezení
-- **GUI nebylo spuštěno** (v prostředí vývoje není Qt); prošlo jen kontrolou syntaxe, lintem
-  a smoke testem proti zástupnému modulu (ten ověřuje logiku okna včetně tahu štětcem, undo
-  a redo nad skutečným jádrem, ne volání Qt). První spuštění může odhalit chyby.
+- GUI testy běží se skutečným PySide6 bez zobrazení (`QT_QPA_PLATFORM=offscreen`); chování
+  na konkrétním systému (dialogy, DPI) je potřeba ověřit ručně. `start.bat` není pokryt testy.
 - Retuš: zdrojové snímky nejdou pro mozaiku z `cv2.Stitcher` (bez pozic dlaždic); lze použít
   jiný výstup jako zdroj. Tahy retuše se přehrají po renderu na výstup stejného názvu; tah se
   zdrojem „jiný výstup“ se přeskočí, pokud ten výstup ještě neexistuje.
@@ -89,4 +86,13 @@ python tools_lint.py .       # offline náhrada (jen stdlib)
 - Projekt `.mstack` odmítne síťové cesty (UNC, `\\server\...`) a soubory jiného typu než obrázek; snímky
   na síťovém disku musí být dostupné přes písmeno jednotky. Relativní cesty s `..` jsou povolené
   (snímky mohou ležet mimo složku projektu).
-- Chybí: Folder monitor, ruční posun dlaždic v GUI, naklikání bodů kalibrace přímo v obrazu.
+- Chybí: naklikání dvou kalibračních bodů přímo v obrazu (v Předvolbách se vzdálenost v pixelech
+  zadává číslem).
+- Odhad volné paměti na macOS není k dispozici; kontrola se tam neprovede.
+
+## Licence
+
+MicroStack je šířen pod licencí MIT (soubor `LICENSE`). Licence použitých knihoven
+(numpy, OpenCV, tifffile, imagecodecs, PySide6) jsou v `THIRD_PARTY_NOTICES.txt`; PySide6/Qt je
+pod LGPL-3.0 / GPL, proto je třeba věnovat pozornost podmínkám při šíření bez přibalených
+knihoven i s nimi.

@@ -2,18 +2,27 @@
 # Spouštěč pro Linux / macOS:  ./start.sh   (nebo: bash start.sh)
 cd "$(dirname "$0")" || exit 1
 
+vhodny() {      # spustí se a je to 3.10+
+    "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
+}
+
 PY="${MICROSTACK_PYTHON:-}"
-if [ -z "$PY" ]; then
+if [ -n "$PY" ]; then
+    if ! vhodny "$PY"; then
+        echo "MICROSTACK_PYTHON není funkční Python 3.10+. / MICROSTACK_PYTHON is not a working Python 3.10+."
+        exit 1
+    fi
+else
     for cand in python3.13 python3.12 python3.11 python3.10 python3 python; do
-        if command -v "$cand" >/dev/null 2>&1; then PY="$(command -v "$cand")"; break; fi
+        if command -v "$cand" >/dev/null 2>&1 && vhodny "$cand"; then
+            PY="$(command -v "$cand")"
+            break
+        fi
     done
 fi
 if [ -z "$PY" ]; then
     echo "Python 3.10 nebo novější nebyl nalezen. Nainstalujte ho (https://www.python.org/downloads/)."
-    exit 1
-fi
-if ! "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then
-    echo "Nalezený Python je příliš starý, potřebuji verzi 3.10 nebo novější."
+    echo "Python 3.10 or newer was not found."
     exit 1
 fi
 
@@ -37,7 +46,10 @@ fi
 KOD=$?
 if [ "$KOD" -ne 0 ]; then
     echo
-    echo "Program skončil chybou (kód $KOD). Podrobnosti: ~/.config/MicroStack/microstack.log"
+    # cestu k logu určuje program sám (Linux, macOS i MICROSTACK_CONFIG_DIR)
+    LOG="$(.venv/bin/python -c 'from microstack.userdir import log_path; print(log_path())' 2>/dev/null)"
+    echo "Program skončil chybou (kód $KOD). Podrobnosti: ${LOG:-microstack.log}"
+    echo "The program failed (code $KOD). Details are in the log file above."
     read -r -p "Stiskněte Enter pro zavření..." _
     exit "$KOD"
 fi

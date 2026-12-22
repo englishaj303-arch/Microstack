@@ -12,9 +12,10 @@ import numpy as np
 
 from .align import MOTIONS, StoreSource, align_stream, store_raw
 from .autogrid import detect_grid
-from .files import SAVE_EXT, list_images, load_image, natural_key, safe_name, save_image
+from .files import MAX_PIXELS, SAVE_EXT, list_images, load_image, natural_key, safe_name, save_image
 from .flatfield import FlatField
 from .grid import BLEND_MODES, GridLayout, GridSpec, stitch_grid
+from .i18n import get_language, set_language, tr
 from .ordering import check_order
 from .stacking import METHODS, focus_stack_source
 from .stitching import StitchError, stitch_tiles
@@ -49,27 +50,33 @@ class StackConfig:
 
     def __post_init__(self):
         if self.method.upper() not in METHODS:
-            raise ValueError(f"Neznámá metoda {self.method!r}.")
+            raise ValueError(tr("Neznámá metoda {0!r}.",
+                                self.method))
         if self.motion not in MOTIONS:
-            raise ValueError(f"Neznámý typ pohybu {self.motion!r}.")
+            raise ValueError(tr("Neznámý typ pohybu {0!r}.",
+                                self.motion))
         if not 0 < self.scale <= 1:
-            raise ValueError("scale musí být v intervalu (0, 1].")
+            raise ValueError(tr("scale musí být v intervalu (0, 1]."))
         if self.out_bits not in (8, 16):
-            raise ValueError("out_bits musí být 8 nebo 16.")
+            raise ValueError(tr("out_bits musí být 8 nebo 16."))
         if not (0 <= self.radius <= 1000 and 0 <= self.smoothing <= 1000):
-            raise ValueError("radius a smoothing musí být v rozsahu 0–1000.")
+            raise ValueError(tr("radius a smoothing musí být v rozsahu 0–1000."))
         if self.flatfield not in FLATFIELD_MODES:
-            raise ValueError(f"flatfield musí být jedno z {FLATFIELD_MODES}.")
+            raise ValueError(tr("flatfield musí být jedno z {0}.",
+                                FLATFIELD_MODES))
         if self.blend not in BLEND_MODES:
-            raise ValueError(f"blend musí být jedno z {BLEND_MODES}.")
+            raise ValueError(tr("blend musí být jedno z {0}.",
+                                BLEND_MODES))
         if self.flatfield_bg not in FLATFIELD_BG:
-            raise ValueError(f"flatfield_bg musí být jedno z {FLATFIELD_BG}.")
+            raise ValueError(tr("flatfield_bg musí být jedno z {0}.",
+                                FLATFIELD_BG))
         if self.flatfield == "reference" and not self.flatfield_path:
-            raise ValueError("Režim flatfield=reference vyžaduje flatfield_path.")
+            raise ValueError(tr("Režim flatfield=reference vyžaduje flatfield_path."))
         if self.memory_limit_mb < 1:
-            raise ValueError("memory_limit_mb musí být kladné.")
+            raise ValueError(tr("memory_limit_mb musí být kladné."))
         if self.strip_rows is not None and self.strip_rows != 0 and self.strip_rows < MIN_ROWS:
-            raise ValueError(f"strip_rows musí být None, 0 nebo alespoň {MIN_ROWS}.")
+            raise ValueError(tr("strip_rows musí být None, 0 nebo alespoň {0}.",
+                                MIN_ROWS))
 
     def method_params(self) -> dict:
         if self.method.upper() == "C":
@@ -122,7 +129,7 @@ def groups_from_folders(root: str | Path) -> dict[str, list[Path]]:
 
 def groups_by_count(folder: str | Path, per_group: int) -> dict[str, list[Path]]:
     if per_group < 1:
-        raise ValueError("per_group musí být alespoň 1.")
+        raise ValueError(tr("per_group musí být alespoň 1."))
     files = list_images(folder)
     return {f"Tile_{i // per_group + 1}": files[i:i + per_group]
             for i in range(0, len(files), per_group)}
@@ -159,7 +166,7 @@ def build_groups(mode: str, src: str | Path, per_group: int = 10,
         return groups_by_count(src, per_group)
     if mode == "gap":
         return groups_by_time_gap(src, gap)
-    raise ValueError(f"Neznámý režim seskupení {mode!r}.")
+    raise ValueError(tr("Neznámý režim seskupení {0!r}.", mode))
 
 
 # ---------- korekce osvětlení ----------
@@ -175,16 +182,17 @@ def build_flatfield(groups: dict[str, list[Path]], cfg: StackConfig) -> FlatFiel
 
 # ---------- zpracování ----------
 def _thumb(path: Path) -> np.ndarray:
-    img, _ = load_image(path)
-    k = min(1.0, 256 / max(img.shape[:2]))
-    return cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
+    # zmenšení už při načtení (bez float32 kopie celého snímku); limit velikosti stejný jako
+    # u plného načtení, jinak by řazení odmítlo snímky, které výpočet jinak zvládne
+    return load_image(path, max_side=256, max_pixels=MAX_PIXELS)[0]
 
 
 def process_group(args, progress=None, cancel=None) -> TileResult:
     """args = (název, soubory, StackConfig, FlatField | None)."""
     name, files, cfg, ff = args
     if not files:
-        raise ValueError(f"Skupina {name} neobsahuje žádné snímky.")
+        raise ValueError(tr("Skupina {0} neobsahuje žádné snímky.",
+                            name))
     order = list(range(len(files)))
     if cfg.sort_frames and len(files) >= 3:
         order, _ = check_order([_thumb(f) for f in files])
@@ -270,7 +278,8 @@ def run_project(groups: dict[str, list[Path]], cfg: StackConfig, workers: int | 
                     result.errors[job[0]] = str(exc)
         else:
             # bez `with`: jeho __exit__ volá shutdown(wait=True) a při storně by čekal na doběh
-            pool = ProcessPoolExecutor(max_workers=workers)
+            pool = ProcessPoolExecutor(max_workers=workers, initializer=set_language,
+                                       initargs=(get_language(),))
             try:
                 futures = {pool.submit(process_group, j): j[0] for j in jobs}
                 for fut in as_completed(futures):
@@ -291,20 +300,20 @@ def run_project(groups: dict[str, list[Path]], cfg: StackConfig, workers: int | 
         result.cancelled = True
 
     for name in groups:  # pořadí podle zadání (důležité pro sešití)
-        tr = done.get(name)
-        if tr is None:
+        tile = done.get(name)
+        if tile is None:
             continue
-        result.tiles[name] = tr.image
-        result.frame_warps[name] = tr.warps
-        result.frame_orders[name] = tr.order
-        result.frame_gains[name] = tr.gains
-        if tr.depth is not None:
-            result.depths[name] = tr.depth
-        if tr.source_map is not None:
-            result.source_maps[name] = tr.source_map
+        result.tiles[name] = tile.image
+        result.frame_warps[name] = tile.warps
+        result.frame_orders[name] = tile.order
+        result.frame_gains[name] = tile.gains
+        if tile.depth is not None:
+            result.depths[name] = tile.depth
+        if tile.source_map is not None:
+            result.source_maps[name] = tile.source_map
     if (stitch and len(result.tiles) > 1 and not result.errors and not result.cancelled):
         _stitch(result, cfg, grid, progress, cancel, manual_offsets)
-    report(progress, 1.0, 1.0, "hotovo")
+    report(progress, 1.0, 1.0, tr("hotovo"))
     return result
 
 
@@ -335,7 +344,7 @@ def _stitch(result: ProjectResult, cfg: StackConfig, grid: GridSpec | None,
 
 def save_project(result: ProjectResult, out_dir: str | Path, ext: str = ".tif") -> None:
     if ext.lower() not in SAVE_EXT:
-        raise ValueError(f"Nepodporovaná přípona {ext!r}.")
+        raise ValueError(tr("Nepodporovaná přípona {0!r}.", ext))
     out = Path(out_dir)
     for name, img in result.tiles.items():
         save_image(out / "tiles" / f"{safe_name(name)}{ext}", img, result.bits)

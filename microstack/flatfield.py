@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from .i18n import tr
+
 _PROXY = 256            # odhad se počítá v malém rozlišení
 _GAIN_RANGE = (0.25, 4.0)
 
@@ -17,12 +19,14 @@ def _small(img: np.ndarray) -> np.ndarray:
 
 def _require_rgb(img: np.ndarray) -> None:
     if img.ndim != 3 or img.shape[2] != 3:
-        raise ValueError(f"Flat-field vyžaduje RGB pole (h, w, 3), je {img.shape}.")
+        raise ValueError(tr("Flat-field vyžaduje RGB pole (h, w, 3), je {0}.",
+                            img.shape))
 
 
 def _require_mode(mode: str) -> None:
     if mode not in ("bright", "dark"):
-        raise ValueError(f"Neznámý režim pozadí {mode!r}; povoleno 'bright' nebo 'dark'.")
+        raise ValueError(tr("Neznámý režim pozadí {0!r}; povoleno 'bright' nebo 'dark'.",
+                            mode))
 
 
 def _gain_from_background(bg: np.ndarray) -> np.ndarray:
@@ -74,6 +78,7 @@ class FlatField:
     gain: np.ndarray  # (h, w, 3) float32, nízké rozlišení, průměr ≈ 1
 
     def apply(self, img: np.ndarray) -> np.ndarray:
+        _require_rgb(img)
         h, w = img.shape[:2]
         gain = self.gain
         if gain.shape[:2] != (h, w):
@@ -94,7 +99,7 @@ class FlatField:
         """Automaticky; z více snímků (různé dlaždice) se bere medián, který potlačí objekty."""
         _require_mode(mode)
         if not frames:
-            raise ValueError("Žádné snímky pro odhad pozadí.")
+            raise ValueError(tr("Žádné snímky pro odhad pozadí."))
         bgs = [estimate_background(f, mode) for f in frames]
         shape = bgs[0].shape
         bgs = [b if b.shape == shape else cv2.resize(b, (shape[1], shape[0])) for b in bgs]

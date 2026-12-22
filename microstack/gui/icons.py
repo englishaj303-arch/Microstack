@@ -4,6 +4,8 @@ from __future__ import annotations
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
+from ..i18n import tr
+
 NORMAL = "#d4d4d4"
 DISABLED = "#7a7a7a"
 GREEN = "#5fbf5f"
@@ -78,7 +80,7 @@ def _draw(name: str, p: QPainter) -> None:
         p.drawPoint(QPointF(14, 15))
         p.drawPolyline(_poly((17, 8), (20, 6), (20, 18)))
     else:
-        raise ValueError(f"Neznámá ikona: {name}")
+        raise ValueError(tr("Neznámá ikona: {0}", name))
 
 
 def _pixmap(name: str, color: str, size: int) -> QPixmap:

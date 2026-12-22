@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from .files import check_frames
+from .i18n import tr
 from .stream import FrameStore
 from .tasks import check, report
 
@@ -98,9 +99,12 @@ def store_raw(load, n: int, store: FrameStore, progress=None, cancel=None) -> li
         if shape is None:
             shape = img.shape
         elif img.shape != shape:
-            raise ValueError(f"Snímek #{i} má rozměr {img.shape[:2]}, očekáváno {shape[:2]}.")
+            raise ValueError(tr("Snímek #{0} má rozměr {1}, očekáváno {2}.",
+                                i,
+                                img.shape[:2],
+                                shape[:2]))
         store.put(i, img)
-        report(progress, i + 1, n, "načítání")
+        report(progress, i + 1, n, tr("načítání"))
     return [np.eye(2, 3, dtype=np.float32) for _ in range(n)]
 
 
@@ -118,11 +122,15 @@ def align_stream(load, n: int, store: FrameStore, motion: str = "affine",
     (podíl rozměru) a změna měřítka; při překročení se použije identita a varování.
     """
     if motion not in MOTIONS:
-        raise ValueError(f"Neznámý typ pohybu {motion!r}; povoleno {sorted(MOTIONS)}.")
+        raise ValueError(tr("Neznámý typ pohybu {0!r}; povoleno {1}.",
+                            motion,
+                            sorted(MOTIONS)))
     if n < 1:
-        raise ValueError("Prázdný stack – žádné snímky ke zpracování.")
+        raise ValueError(tr("Prázdný stack – žádné snímky ke zpracování."))
     if gains_out is not None and len(gains_out) < n:
-        raise ValueError(f"gains_out má {len(gains_out)} prvků, potřeba alespoň {n}.")
+        raise ValueError(tr("gains_out má {0} prvků, potřeba alespoň {1}.",
+                            len(gains_out),
+                            n))
     ref = n // 2
     check(cancel)
     if ref_img is None:
@@ -137,7 +145,7 @@ def align_stream(load, n: int, store: FrameStore, motion: str = "affine",
     ref_mean = float(cv2.cvtColor(ref_img, cv2.COLOR_RGB2GRAY).mean())
     ref_prep = _prep(ref_img)
     done = 1
-    report(progress, done, n, "zarovnání")
+    report(progress, done, n, tr("zarovnání"))
     for order in (range(ref - 1, -1, -1), range(ref + 1, n)):
         prev_prep = ref_prep
         for i in order:
@@ -145,15 +153,21 @@ def align_stream(load, n: int, store: FrameStore, motion: str = "affine",
             raw = load(i)
             if raw.shape != ref_img.shape:
                 raise ValueError(
-                    f"Snímek #{i} má rozměr {raw.shape[:2]}, očekáváno {ref_img.shape[:2]}.")
+                    tr("Snímek #{0} má rozměr {1}, očekáváno {2}.",
+                       i,
+                       raw.shape[:2],
+                       ref_img.shape[:2]))
+            aligned = True
             try:
                 warp = _ecc(prev_prep, _prep(raw), MOTIONS[motion])
                 if not _plausible(warp, w, h, max_shift, max_scale):
                     raise cv2.error("implausible transform")
             except cv2.error:
-                warnings.warn(f"Zarovnání snímku {i} selhalo nebo bylo mimo limity; "
-                              "použita identita.", stacklevel=2)
+                warnings.warn(tr("Zarovnání snímku {0} selhalo nebo bylo mimo limity; "
+                                 "použita identita.",
+                                 i), stacklevel=2)
                 warp = np.eye(2, 3, dtype=np.float32)
+                aligned = False
             img = _warp(raw, warp)
             valid = _warp(ones, warp, cv2.BORDER_CONSTANT) > 0.99
             gain = 1.0
@@ -166,9 +180,10 @@ def align_stream(load, n: int, store: FrameStore, motion: str = "affine",
             img = np.clip(img, 0, 1)
             store.put(i, img)
             warps[i] = warp.astype(np.float32)
-            prev_prep = _prep(img)
+            if aligned:     # po selhání se další snímek zarovná k poslednímu úspěšnému
+                prev_prep = _prep(img)
             done += 1
-            report(progress, done, n, "zarovnání")
+            report(progress, done, n, tr("zarovnání"))
     return warps
 
 

@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from .grid import GridSpec, _gray, estimate_pair
+from .i18n import tr
 from .tasks import check, report
 
 _DIRS = {"R": (1, 0), "L": (-1, 0), "D": (0, 1), "U": (0, -1)}
@@ -43,7 +44,7 @@ class AutoGridResult:
     spec: GridSpec
     edges: list[Edge] = field(default_factory=list)
     confidence: float = 0.0           # 0..1: průměrná spolehlivost hran použitých v kostře
-    weak_edges: int = 0               # hrany kostry se spolehlivostí < 0,3 (stojí za kontrolu)
+    weak_edges: int = 0               # hrany kostry se spolehlivostí těsně nad prahem přijetí
     complete: bool = True             # mřížka je plný obdélník
 
     @property
@@ -53,8 +54,13 @@ class AutoGridResult:
     @property
     def description(self) -> str:
         s = self.spec
-        order = s.order if s.cells is None else "vlastní pořadí"
-        return f"{s.rows}×{s.cols}, {order}, překryv {s.overlap_rows:.0%}/{s.overlap_cols:.0%}"
+        order = s.order if s.cells is None else tr("vlastní pořadí")
+        return tr("{0}×{1}, {2}, překryv {3:.0%}/{4:.0%}",
+                  s.rows,
+                  s.cols,
+                  order,
+                  s.overlap_rows,
+                  s.overlap_cols)
 
 
 def _small_gray(tile: np.ndarray) -> np.ndarray:
@@ -130,10 +136,10 @@ def detect_grid(tiles: list[np.ndarray], cancel=None, progress=None,
     """Odhadne GridSpec pro dlaždice v pořadí snímání (float32/uint16/uint8 RGB)."""
     n = len(tiles)
     if n < 2:
-        raise AutoGridError("Auto-Grid potřebuje alespoň 2 dlaždice.")
+        raise AutoGridError(tr("Auto-Grid potřebuje alespoň 2 dlaždice."))
     shape = tiles[0].shape[:2]
     if any(t.shape[:2] != shape for t in tiles):
-        raise AutoGridError("Všechny dlaždice musí mít stejný rozměr.")
+        raise AutoGridError(tr("Všechny dlaždice musí mít stejný rozměr."))
     grays = [_small_gray(t) for t in tiles]
     pairs = _candidate_pairs(n)
     edges: list[Edge] = []
@@ -142,15 +148,15 @@ def detect_grid(tiles: list[np.ndarray], cancel=None, progress=None,
         e = _best_edge(grays[i], grays[j], i, j, min_response)
         if e is not None:
             edges.append(e)
-        report(progress, k + 1, len(pairs), "hledání sousedů")
+        report(progress, k + 1, len(pairs), tr("hledání sousedů"))
     if not edges:
-        raise AutoGridError("Mezi dlaždicemi nebyl nalezen žádný překryv "
-                            "(snímky bez textury nebo příliš malý překryv).")
+        raise AutoGridError(tr("Mezi dlaždicemi nebyl nalezen žádný překryv (snímky bez "
+                               "textury nebo příliš malý překryv)."))
     cells, used = _assign_cells(n, edges)
     if len(cells) != n:
         missing = sorted(set(range(n)) - set(cells))
-        raise AutoGridError("Dlaždice " + ", ".join(f"#{i + 1}" for i in missing)
-                            + " nemají spolehlivého souseda; mřížku nelze sestavit.")
+        raise AutoGridError(tr("Dlaždice ") + ", ".join(f"#{i + 1}" for i in missing)
+                            + tr(" nemají spolehlivého souseda; mřížku nelze sestavit."))
     min_r = min(r for r, _ in cells.values())
     min_c = min(c for _, c in cells.values())
     cell_list = tuple((cells[i][0] - min_r, cells[i][1] - min_c) for i in range(n))
@@ -171,5 +177,6 @@ def detect_grid(tiles: list[np.ndarray], cancel=None, progress=None,
     spec = GridSpec(rows, cols, overlap_rows, overlap_cols, order or "raster",
                     cells=None if order else cell_list)
     confidence = float(np.mean([min(1.0, e.response) for e in used])) if used else 0.0
-    weak = sum(1 for e in used if e.response < 0.3)
+    # hrany pod min_response se vůbec nepřijmou, „slabá“ proto musí ležet nad ním
+    weak = sum(1 for e in used if e.response < min_response + 0.15)
     return AutoGridResult(spec, edges, confidence, weak, complete)

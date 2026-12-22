@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .i18n import tr
+
 
 class FrameStore:
     """Drží zarovnané snímky v RAM, nebo je odkládá na disk jako uint16 (.npy)."""
@@ -43,14 +45,14 @@ class FrameStore:
                            else np.lib.format.read_array_header_2_0)
             shape, fortran, dtype = read_header(fh)
             if fortran or len(shape) != 3:
-                raise OSError("Neočekávaný formát souboru cache.")
+                raise OSError(tr("Neočekávaný formát souboru cache."))
             h, w, c = shape
             ya, yb = max(0, ya), min(h, yb)
             fh.seek(fh.tell() + ya * w * c * dtype.itemsize)
             count = max(0, yb - ya) * w * c
             data = np.fromfile(fh, dtype=dtype, count=count)
         if data.size != count:
-            raise OSError("Soubor cache je zkrácený.")
+            raise OSError(tr("Soubor cache je zkrácený."))
         return data.reshape(max(0, yb - ya), w, c).astype(np.float32) / 65535.0
 
     def close(self) -> None:
@@ -70,7 +72,7 @@ class ListSource:
 
     def __init__(self, frames: list[np.ndarray], masks: list[np.ndarray] | None = None):
         if not frames:
-            raise ValueError("Prázdný stack – žádné snímky ke zpracování.")
+            raise ValueError(tr("Prázdný stack – žádné snímky ke zpracování."))
         self.frames = frames
         self.n = len(frames)
         self.shape = frames[0].shape[:2]

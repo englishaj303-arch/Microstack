@@ -12,6 +12,7 @@ import math
 
 import numpy as np
 
+from .i18n import tr
 from .stacking import METHODS, StackResult, conf_threshold, smax_of, validate_source
 from .tasks import check, scaled
 
@@ -95,7 +96,7 @@ def focus_stack_strips(src, method: str, rows: int, cancel=None, progress=None,
             part = smax_of(StripSource(src, ya, yb), radius, cancel)
             samples.append(part[y0 - ya:y1 - ya:step, ::step].ravel())
             if progress is not None:
-                progress(share * (k + 1) / len(starts), 1.0, "ostrost")
+                progress(share * (k + 1) / len(starts), 1.0, tr("ostrost"))
         params["conf_thr"] = conf_threshold(np.concatenate(samples))
         del samples
 

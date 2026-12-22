@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from .files import load_image
+from .i18n import tr
 
 MAX_STROKES = 20_000
 MAX_STROKE_POINTS = 50_000
@@ -31,10 +32,10 @@ class Brush:
 
     def __post_init__(self):
         if not 1 <= self.size <= 20_000:
-            raise ValueError("Velikost štětce musí být 1–20 000 px.")
+            raise ValueError(tr("Velikost štětce musí být 1–20 000 px."))
         if not (0 <= self.hardness <= 1 and 0 < self.tolerance <= 1
                 and -1 <= self.brightness <= 1):
-            raise ValueError("Neplatné parametry štětce.")
+            raise ValueError(tr("Neplatné parametry štětce."))
 
 
 def _clip_segment(p0: tuple[float, float], p1: tuple[float, float], w: int, h: int,
@@ -86,7 +87,7 @@ class RetouchContext:
 
     def __init__(self, tiles: dict[str, TileGeometry], loader, cache_size: int = 3):
         if cache_size < 1:
-            raise ValueError("cache_size musí být alespoň 1.")
+            raise ValueError(tr("cache_size musí být alespoň 1."))
         self.tiles = tiles
         self._loader = loader
         self._cache: OrderedDict = OrderedDict()
@@ -211,7 +212,7 @@ class RetouchSession:
     def __init__(self, canvas: np.ndarray, context: RetouchContext | None = None,
                  max_undo: int = 50, max_undo_bytes: int = 512 * 1024 * 1024):
         if canvas.ndim != 3 or canvas.dtype not in (np.float32, np.uint16):
-            raise ValueError("Plátno musí být pole (h, w, 3) typu float32 nebo uint16.")
+            raise ValueError(tr("Plátno musí být pole (h, w, 3) typu float32 nebo uint16."))
         self.canvas = canvas
         self.context = context
         self.mask: np.ndarray | None = None
@@ -241,7 +242,7 @@ class RetouchSession:
         if self._current is None:
             self.begin_stroke()
         if not (math.isfinite(x) and math.isfinite(y)):
-            raise ValueError("Souřadnice tahu musí být konečná čísla.")
+            raise ValueError(tr("Souřadnice tahu musí být konečná čísla."))
         x, y = round(float(x), 2), round(float(y), 2)       # přehrání musí dát stejný výsledek
         if self._rec is None:
             self._rec = {"brush": {"size": brush.size, "hardness": brush.hardness,
@@ -286,12 +287,12 @@ class RetouchSession:
             return None
         if source.image is not None:
             if source.image.shape != self.canvas.shape:
-                raise ValueError("Zdrojový výstup má jiný rozměr než plátno.")
+                raise ValueError(tr("Zdrojový výstup má jiný rozměr než plátno."))
             patch = _to_float(source.image[y0:y1, x0:x1])
             valid = np.ones(patch.shape[:2], np.float32)
         else:
             if self.context is None:
-                raise ValueError("Retuš zdrojovými snímky není pro tento výstup dostupná.")
+                raise ValueError(tr("Retuš zdrojovými snímky není pro tento výstup dostupná."))
             tile = source.tile or self.context.tile_at(x, y)
             if tile is None:
                 return None
@@ -321,6 +322,14 @@ class RetouchSession:
             if self._rec is not None:
                 self.strokes.append(self._rec)
             self._trim()
+        self._rec = None
+        self._current = None
+        self._last = None
+
+    def abort_stroke(self) -> None:
+        """Vrátí změny rozdělaného tahu; historie Zpět/Znovu zůstane beze změny."""
+        if self._current:
+            self._swap(self._current[::-1])
         self._rec = None
         self._current = None
         self._last = None
@@ -381,7 +390,7 @@ class RetouchSession:
 def strokes_from_json(raw) -> list[dict]:
     """Zkontroluje seznam tahů načtený z projektu (omezí počty, ověří štětec a souřadnice)."""
     if not isinstance(raw, list) or len(raw) > MAX_STROKES:
-        raise ValueError("Neplatný záznam retuše.")
+        raise ValueError(tr("Neplatný záznam retuše."))
     out = []
     total = 0
     for item in raw:
@@ -392,16 +401,17 @@ def strokes_from_json(raw) -> list[dict]:
             arr = np.asarray(pts, dtype=float)
             if (arr.ndim != 2 or arr.shape[1] != 2 or not 1 <= len(arr) <= MAX_STROKE_POINTS
                     or not np.all(np.isfinite(arr)) or np.abs(arr).max() > MAX_COORD):
-                raise ValueError("body tahu")
+                raise ValueError(tr("body tahu"))
             total += len(arr)
             if total > MAX_TOTAL_POINTS:
-                raise ValueError("příliš mnoho bodů retuše v projektu")
+                raise ValueError(tr("příliš mnoho bodů retuše v projektu"))
             tile, frame, output = src.get("tile"), int(src.get("frame", 0)), src.get("output")
             if frame < 0 or not (tile is None or isinstance(tile, str)) \
                     or not (output is None or isinstance(output, str)):
-                raise ValueError("zdroj tahu")
+                raise ValueError(tr("zdroj tahu"))
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
-            raise ValueError(f"Neplatný tah retuše: {exc}") from exc
+            raise ValueError(tr("Neplatný tah retuše: {0}",
+                                exc)) from exc
         keys = ("size", "hardness", "tolerance", "brightness")
         out.append({"brush": {k: float(b[k]) for k in keys},
                     "source": {"tile": tile, "frame": frame, "output": output},
@@ -438,6 +448,6 @@ def replay_strokes(session: RetouchSession, strokes: list[dict], resolve_output=
             session.end_stroke()
             applied += 1
         except (ValueError, IndexError, KeyError, OSError, cv2.error):
-            session.end_stroke()
+            session.abort_stroke()          # polovičatý tah se neukládá
             skipped += 1
     return applied, skipped, rect

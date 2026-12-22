@@ -10,13 +10,15 @@ import time
 from pathlib import Path
 
 from .files import IMG_EXT, natural_key
+from .i18n import tr
 
 
 class FolderMonitor:
     def __init__(self, folder: str | Path, ignore_existing: bool = True):
         self.folder = Path(folder)
         if not self.folder.is_dir():
-            raise ValueError(f"Složka neexistuje: {self.folder}")
+            raise ValueError(tr("Složka neexistuje: {0}",
+                                self.folder))
         self._sizes: dict[Path, int] = {}
         self._seen: set[Path] = set()
         if ignore_existing:
@@ -54,7 +56,7 @@ class LiveCapture:
 
     def __init__(self, idle_seconds: float = 4.0, min_new_frames: int = 3, clock=time.monotonic):
         if idle_seconds <= 0 or min_new_frames < 1:
-            raise ValueError("idle_seconds i min_new_frames musí být kladné.")
+            raise ValueError(tr("idle_seconds i min_new_frames musí být kladné."))
         self.groups: dict[str, list[Path]] = {}
         self.idle_seconds, self.min_new_frames = idle_seconds, min_new_frames
         self._clock = clock

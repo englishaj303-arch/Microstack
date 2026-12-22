@@ -4,19 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "microstack"
-version = "0.4.0"
+version = "0.4.3"
 description = "Focus stacking + stitching pro mikroskopii a makro"
 requires-python = ">=3.10"
+license = {text = "MIT"}
+classifiers = ["License :: OSI Approved :: MIT License"]
 dependencies = [
-    "numpy>=1.24",
+    "numpy>=1.24,<3",
     # headless: klasické opencv-python nese vlastní Qt a koliduje s PySide6
-    "opencv-python-headless>=4.8",
+    "opencv-python-headless>=4.8,<6",
     "tifffile>=2023.7.10",
     "imagecodecs",          # čtení LZW/JPEG-komprimovaných TIFFů z mikroskopických kamer
 ]
 
 [project.optional-dependencies]
-gui = ["PySide6>=6.6"]
+gui = ["PySide6>=6.6,<7"]
 dev = ["pytest", "ruff", "flake8", "bandit"]
 
 [project.scripts]
@@ -27,6 +29,8 @@ microstack-gui = "microstack.gui.app:main"
 
 [tool.setuptools]
 packages = ["microstack", "microstack.gui"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt",
+                 "THIRD_PARTY_NOTICES.en.txt"]
 
 [tool.pytest.ini_options]
 pythonpath = [".", "tests"]

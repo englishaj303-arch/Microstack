@@ -1,0 +1,32 @@
+MicroStack - version history
+============================
+
+0.4.3  Language: Czech or English (Preferences -> General, after a restart; CLI --lang), English
+       documentation. Qt buttons are Czech in the Czech interface.
+       Alignment: after a failure (e.g. a black frame) later frames align to the last good one.
+       Method B no longer blends mirrored borders. A black tile no longer darkens the mosaic.
+       Mosaic memory estimate includes working arrays. Sorting long series is much faster.
+       JPEG/BMP dimensions are checked from the header. A failed retouch stroke is rolled back.
+       GUI: a manually entered scale is saved; an output with a scale bar can be retouched; tile
+       shifts are shown again when returning to a mosaic; closing during a computation works on
+       the first try; black and white point cannot cross and Reset also moves the sliders; the
+       batch table is read-only.
+       CLI: --gap is validated, the detected grid is printed; microstack-gui --help.
+       Launchers: MICROSTACK_PYTHON with spaces, Python version selection and log path.
+0.4.2  Security: untrusted texts (tile names from a foreign project, error messages) are shown
+       as plain text. Performance: unchecking a tile is no longer quadratic. The view keeps zoom
+       after a cancelled or failed render; thumbnail loading stops when the window closes.
+       Memory: largest image 400 Mpx; needed memory is estimated before loading and stitching.
+0.4.1  Licence: added LICENSE (MIT) and THIRD_PARTY_NOTICES.txt. Progress indication during
+       rendering; fixed hidden progress bar and Cancel button; fixed footer buttons; collapsible
+       advanced settings.
+0.4.0  Drag and drop of images, folders and projects. Labelled SOURCE and RESULT views, toolbar
+       with icons, frame list with thumbnails, zoom controls, Help menu.
+0.3.2  start.bat fix for the new Python Install Manager.
+0.3.1  Security limits for project files; upper bounds for dependencies; many fixes to saving,
+       Auto-Grid, logging and the interface.
+0.3.0  start.bat / start.sh, NAVOD.txt, --version, --check, error log, user data folder.
+0.2.0  Tone, Auto-Grid, manual tile shift, folder watching, multiband blending, height profile
+       and hillshade, retouch strokes in projects.
+0.1.0  Fixes after review: grayscale previews, 2-channel TIFFs, 16-bit tiles, progress,
+       flatfield, cancellation, --bits, batch projects, calibration profiles.

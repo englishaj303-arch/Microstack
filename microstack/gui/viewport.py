@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QGraphicsEllipseItem,
@@ -70,6 +70,10 @@ class ImageView(QGraphicsView):
         self.horizontalScrollBar().valueChanged.connect(self._changed)
         self.verticalScrollBar().valueChanged.connect(self._changed)
 
+    @property
+    def pyramid(self) -> ImagePyramid | None:
+        return self._pyramid
+
     def set_pyramid(self, pyramid: ImagePyramid | None, keep_view: bool = False) -> None:
         """keep_view=True: vymění obraz bez změny přiblížení a posunu (živý náhled úprav)."""
         self._pyramid = pyramid
@@ -82,6 +86,14 @@ class ImageView(QGraphicsView):
             self._changed()
         else:
             self.fit()
+
+    def sizeHint(self) -> QSize:  # noqa: N802 – název dán Qt
+        """Pevná doporučená velikost: výchozí sizeHint QGraphicsView závisí na velikosti
+        obrazu, takže by zdrojový a výsledný pohled dostaly rozdílnou šířku."""
+        return QSize(480, 360)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 – název dán Qt
+        return QSize(120, 90)
 
     def set_placeholder(self, text: str) -> None:
         """Text uprostřed prázdného pohledu (návod, co dělat)."""

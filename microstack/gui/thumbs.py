@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-import cv2
 import numpy as np
 from PySide6.QtCore import QObject, QThreadPool
 from PySide6.QtGui import QIcon, QImage, QPixmap
@@ -19,9 +18,7 @@ MAX_REQUESTS = 300           # u obřích sad se miniatury načtou jen pro prvn�
 
 def make_thumbnail(path: str, side: int = THUMB_SIDE) -> QImage:
     """Zmenšený náhled snímku (8 bitů RGB) jako QImage; bezpečné volat z vlákna."""
-    img = load_image(path)[0]
-    k = side / max(img.shape[:2])
-    small = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
+    small = load_image(path, max_side=side)[0]      # zmenšeno už při načtení, bez obří kopie
     return to_qimage(np.ascontiguousarray(tone_map_to_8bit(small)))
 
 
@@ -33,13 +30,18 @@ class ThumbLoader(QObject):
         self.cache: dict[str, QIcon] = {}
         self._pending: set[str] = set()
         self._workers: set[Worker] = set()
+        self._closed = False
 
     def request(self, paths: list[str], on_ready: Callable[[str, QIcon], None]) -> None:
         """Pro každou cestu zavolá `on_ready(cesta, ikona)` – ihned z cache, nebo později."""
-        for path in paths[:MAX_REQUESTS]:
+        if self._closed:
+            return
+        started = 0             # limit platí pro nově načítané, ne pro ty z cache
+        for path in paths:
             if path in self.cache:
                 on_ready(path, self.cache[path])
-            elif path not in self._pending:
+            elif path not in self._pending and started < MAX_REQUESTS:
+                started += 1
                 self._pending.add(path)
                 self._start(path, on_ready)
 
@@ -50,6 +52,8 @@ class ThumbLoader(QObject):
         def done(image) -> None:
             self._workers.discard(worker)
             self._pending.discard(path)
+            if self._closed:                  # okno se zavřelo: výsledek už nikoho nezajímá
+                return
             icon = QIcon(QPixmap.fromImage(image))
             self.cache[path] = icon
             on_ready(path, icon)
@@ -63,5 +67,7 @@ class ThumbLoader(QObject):
         self.pool.start(worker)
 
     def shutdown(self) -> None:
+        """Zruší frontu a počká na rozběhnuté dekódování (nejvýš 3 s); opakované volání nevadí."""
+        self._closed = True
         self.pool.clear()
         self.pool.waitForDone(3000)

@@ -1,0 +1,80 @@
+MicroStack 0.4.3 - getting started
+=================================
+
+What it is
+  A program for focus stacking and mosaics from a microscope or macro photography. It is a
+  desktop application (Qt / PySide6). Everything is processed on your computer; nothing is sent
+  to the internet.
+
+Requirements
+  - Windows 10 or 11 (Linux and macOS work too); internet on the first start.
+  - Python 3.10 or newer from https://www.python.org/downloads/ (3.12 or 3.13 recommended; the
+    very newest Python sometimes has no PySide6 packages yet). Tick "Add python.exe to PATH".
+    Do not use Python from the Microsoft Store.
+
+Starting on Windows
+  1. Unzip into a folder, ideally with a short path without accented characters, e.g. C:\MicroStack
+  2. Double-click start.bat.
+  3. The FIRST start creates .venv and installs the libraries (several minutes, needs internet).
+     Do not close the console window.
+  4. The MicroStack window opens.
+  There is no need to use "activate" or PowerShell scripts.
+
+Language
+  Edit -> Preferences -> General -> Jazyk / Language. The change applies after a restart.
+  On a fresh install the program is in Czech: Úpravy -> Předvolby -> Obecné -> Jazyk / Language.
+  The command line accepts --lang cs|en. Messages of start.bat / start.sh are mostly in Czech.
+
+Size limit
+  The largest supported image is 400 Mpx. The program estimates the needed memory beforehand
+  and reports it if there is not enough.
+
+Checking the installation
+      start.bat --check       opens the window without showing it and prints versions
+      start.bat --version     prints the version number
+
+Program data
+  Preferences, calibration profiles and log:   %APPDATA%\MicroStack
+  (Linux: ~/.config/MicroStack, macOS: ~/Library/Application Support/MicroStack)
+  MICROSTACK_CONFIG_DIR selects another folder. Send microstack.log when reporting a problem.
+
+Quick start
+  Drag files, folders (subfolders become tiles) or a .mstack project into the window. The SOURCE
+  (frame selected in the list) is on the left, the RESULT (output selected in the filmstrip) on
+  the right. Ctrl+R renders, F1 shows the shortcuts, "Cancel computation" stops the work.
+  1. File -> Open folder (tiles), or Open images for a single tile.
+  2. Stacking tab: method A / B / C, optionally "Tile stitching (mosaic)" or
+     "Detect the grid automatically", then Render.
+  3. Tabs: Stacking, Retouch (brush), Tone, Tiles (manual shift), Depth (profile, relief),
+     Text and scale, Saving. Esc leaves the brush, Delete removes the selected output.
+  4. File -> Watch folder (live capture): watches the camera folder (F8 next tile, F9 preview).
+
+Command line (from the virtual environment)
+      .venv\Scripts\python.exe -m microstack.cli .\data --mode folders --method C --out .\result --lang en
+      .venv\Scripts\python.exe -m microstack.cli .\data --grid auto --blend multiband
+  All options: ...cli --help
+
+Troubleshooting
+  Python not found
+      Install it from python.org with "Add python.exe to PATH" and open a new window. To force
+      a particular Python (path without quotes):   set MICROSTACK_PYTHON=C:\path\python.exe
+  "No runtime installed that matches 3.13"
+      You have the Python Install Manager without that version:  py list,  py install 3.12
+  Broken .venv or failed installation
+      Check internet, proxy and firewall, delete the .venv folder and run start.bat again.
+      "No matching distribution found for PySide6": your Python is too new or 32-bit.
+  "DLL load failed"
+      Install "Microsoft Visual C++ Redistributable 2015-2022 (x64)".
+  The window does not open or the program crashes
+      Run start.bat --check and send its output together with microstack.log.
+  "running scripts is disabled on this system" (PowerShell)
+      Use start.bat or cmd.
+
+Offline installation
+  On a computer with internet and the SAME system and Python version:
+      pip download -r requirements.txt -d wheels
+  Copy the "wheels" folder next to start.bat.
+
+Updating
+  Unzip the new version into a new folder and run start.bat. Preferences and profiles stay in
+  the user folder.

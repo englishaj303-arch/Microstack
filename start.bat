@@ -9,7 +9,7 @@ REM neveri: novy Python Install Manager hlasi chybu i pro verzi, ktera neni nain
 set "PY="
 set "PYVER="
 if defined MICROSTACK_PYTHON (
-    for %%P in ("%MICROSTACK_PYTHON%") do call :zkus "%%~sP"
+    call :zkus_cestu
 )
 if not defined PY call :zkus "py -3.13"
 if not defined PY call :zkus "py -3.12"
@@ -57,6 +57,7 @@ exit /b 0
 
 :nenalezen
 echo Python 3.10 nebo novejsi nebyl nalezen.
+echo Python 3.10 or newer was not found.
 echo Nainstalujte Python 3.12 nebo 3.13 z https://www.python.org/downloads/
 echo a pri instalaci zaskrtnete volbu "Add python.exe to PATH".
 echo Pokud pouzivate novy Python Install Manager, spustte:  py install 3.12
@@ -66,8 +67,10 @@ goto :chyba
 :chyba
 echo.
 echo Spusteni se nezdarilo - viz hlaseni vyse.
+echo Start failed - see the messages above.
 echo Navod na reseni problemu je v souboru NAVOD.txt.
-echo Podrobnosti o padu programu jsou v %APPDATA%\MicroStack\microstack.log
+echo Pokud program spadl az po spusteni, podrobnosti jsou v:
+echo %APPDATA%\MicroStack\microstack.log
 pause
 exit /b 1
 
@@ -79,5 +82,19 @@ echo %VER%| findstr /r "^[0-9][0-9][0-9]$" >nul
 if errorlevel 1 goto :eof
 if %VER% LSS 310 goto :eof
 set "PY=%~1"
+set "PYVER=%VER%"
+goto :eof
+
+:zkus_cestu
+REM Cesta k python.exe muze obsahovat mezery: drzi se cela v uvozovkach. "call" brani tomu,
+REM aby cmd ve "for /f" uvozovky odstranil.
+set "CESTA=%MICROSTACK_PYTHON:"=%"
+set "VER="
+for /f "usebackq delims=" %%i in (`call "%CESTA%" -c "import sys; print(sys.version_info[0]*100+sys.version_info[1])" 2^>nul ^<nul`) do set "VER=%%i"
+if not defined VER goto :eof
+echo %VER%| findstr /r "^[0-9][0-9][0-9]$" >nul
+if errorlevel 1 goto :eof
+if %VER% LSS 310 goto :eof
+set PY="%CESTA%"
 set "PYVER=%VER%"
 goto :eof

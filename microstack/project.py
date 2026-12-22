@@ -18,6 +18,7 @@ import numpy as np
 from .atomic import atomic_target
 from .files import IMG_EXT
 from .grid import MAX_TILES, GridSpec, check_offsets
+from .i18n import tr
 from .pipeline import StackConfig
 from .retouch import strokes_from_json
 
@@ -104,13 +105,14 @@ def project_from_run(groups, cfg, grid=None, result=None, um_per_px=None,
 
 def project_from_state(all_groups, enabled, cfg, grid=None, used_groups=None, result=None,
                        um_per_px=None, profile=None, retouches=None,
-                       tile_offsets=None) -> Project:
+                       tile_offsets=None, previous_warps=None) -> Project:
     """Projekt z aktuálního stavu GUI: všechny snímky s příznakem zaškrtnutí.
 
     all_groups: všechny snímky; enabled: {cesta: zaškrtnuto}; used_groups: skupiny, se kterými
     běžel výpočet (podle nich se přiřadí matice zarovnání z `result`).
     """
-    warp_by_path: dict[str, list] = {}
+    # matice z dříve načteného projektu platí, dokud je nenahradí nový výpočet
+    warp_by_path: dict[str, list] = dict(previous_warps or {})
     if result is not None and used_groups:
         for name, files in used_groups.items():
             order, warps = result.frame_orders.get(name), result.frame_warps.get(name)
@@ -148,7 +150,8 @@ def config_from_project(project: Project) -> tuple[StackConfig, GridSpec | None]
             gk = GridSpec.__dataclass_fields__
             grid = GridSpec(**{k: v for k, v in project.grid.items() if k in gk})
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ProjectError(f"Nastavení v projektu je neplatné: {exc}") from exc
+        raise ProjectError(tr("Nastavení v projektu je neplatné: {0}",
+                              exc)) from exc
     return cfg, grid
 
 
@@ -172,16 +175,18 @@ def save_project_file(project: Project, path: str | Path,
         for name, mask in (masks or {}).items():
             arc = f"masks/{name}.png"
             if not _MASK_NAME.match(arc):
-                raise ProjectError(f"Neplatný název masky {name!r}.")
+                raise ProjectError(tr("Neplatný název masky {0!r}.",
+                                      name))
             ok, buf = cv2.imencode(".png", mask.astype(np.uint8))
             if not ok:
-                raise ProjectError(f"Maska {name!r} se nepodařilo zakódovat.")
+                raise ProjectError(tr("Maska {0!r} se nepodařilo zakódovat.",
+                                      name))
             zf.writestr(arc, buf.tobytes())
 
 
 def _png_pixels(data: bytes) -> int:
     if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ProjectError("Maska není platný PNG.")
+        raise ProjectError(tr("Maska není platný PNG."))
     return int.from_bytes(data[16:20], "big") * int.from_bytes(data[20:24], "big")
 
 
@@ -189,9 +194,11 @@ def _check_image_path(raw_path: str) -> str:
     """Odmítne nebezpečné cesty dřív, než se cokoli otevře nebo přeloží (resolve by na
     síťové cestě mohl kontaktovat cizí server a na Windows prozradit přihlašovací hash)."""
     if "\x00" in raw_path or raw_path.startswith(("\\\\", "//")):
-        raise ProjectError(f"Síťové ani zařízení cesty nejsou v projektu povoleny: {raw_path!r}.")
+        raise ProjectError(tr("Síťové ani zařízení cesty nejsou v projektu povoleny: {0!r}.",
+                              raw_path))
     if Path(raw_path).suffix.lower() not in IMG_EXT:
-        raise ProjectError(f"Nepodporovaný typ souboru v projektu: {Path(raw_path).name!r}.")
+        raise ProjectError(tr("Nepodporovaný typ souboru v projektu: {0!r}.",
+                              Path(raw_path).name))
     return raw_path
 
 
@@ -200,7 +207,7 @@ def _positions(raw, n_tiles: int) -> list | None:
         return None
     arr = np.asarray(raw, dtype=float)
     if arr.shape != (n_tiles, 2) or not np.all(np.isfinite(arr)):
-        raise ProjectError("Neplatné pozice dlaždic v projektu.")
+        raise ProjectError(tr("Neplatné pozice dlaždic v projektu."))
     return arr.tolist()
 
 
@@ -209,18 +216,19 @@ def _frame(raw: dict) -> FrameEntry:
     if warp is not None:
         arr = np.asarray(warp, dtype=float)
         if arr.shape != (2, 3) or not np.all(np.isfinite(arr)):
-            raise ProjectError("Neplatná matice zarovnání.")
+            raise ProjectError(tr("Neplatná matice zarovnání."))
     return FrameEntry(_check_image_path(str(raw["path"])), bool(raw.get("enabled", True)), warp)
 
 
 def _validate(raw: dict) -> Project:
     try:
         if raw.get("schema") != SCHEMA:
-            raise ProjectError(f"Nepodporovaná verze projektu: {raw.get('schema')!r}.")
+            raise ProjectError(tr("Nepodporovaná verze projektu: {0!r}.",
+                                  raw.get('schema')))
         um = raw.get("um_per_px")
         if um is not None and not (isinstance(um, (int, float)) and um > 0
                                    and np.isfinite(um)):
-            raise ProjectError("Neplatné um_per_px.")
+            raise ProjectError(tr("Neplatné um_per_px."))
         tiles = [TileEntry(str(t["name"]), int(t.get("row", 0)), int(t.get("col", 0)),
                            [_frame(f) for f in t["frames"]]) for t in raw["tiles"]]
         outputs = [OutputEntry(str(o["label"]), str(o["method"]), dict(o.get("params", {})))
@@ -229,24 +237,28 @@ def _validate(raw: dict) -> Project:
         config, grid = raw.get("config", {}), raw.get("grid")
         profile = raw.get("calibration_profile")
         if not isinstance(config, dict) or not (grid is None or isinstance(grid, dict)):
-            raise ProjectError("Pole config a grid musí být objekty.")
+            raise ProjectError(tr("Pole config a grid musí být objekty."))
         if profile is not None and not isinstance(profile, str):
-            raise ProjectError("calibration_profile musí být text.")
+            raise ProjectError(tr("calibration_profile musí být text."))
         retouches = [RetouchEntry(str(r["output"]), strokes_from_json(r.get("strokes", [])))
                      for r in raw.get("retouches", [])]
         offsets = raw.get("tile_offsets")
         if offsets is not None:
-            offsets = {str(int(k)): [float(v[0]), float(v[1])] for k, v in dict(offsets).items()}
+            pairs = dict(offsets)
+            if any(not isinstance(v, list) or len(v) != 2 for v in pairs.values()):
+                raise ProjectError(tr("Každý posun dlaždice musí mít přesně 2 souřadnice."))
+            offsets = {str(int(k)): [float(v[0]), float(v[1])] for k, v in pairs.items()}
             try:
                 check_offsets({int(k): (v[0], v[1]) for k, v in offsets.items()}, MAX_TILES)
             except ValueError as exc:
-                raise ProjectError(f"Neplatné ruční posuny dlaždic: {exc}") from exc
+                raise ProjectError(tr("Neplatné ruční posuny dlaždic: {0}",
+                                      exc)) from exc
         return Project(SCHEMA, um, profile, dict(config), grid, tiles, outputs, positions,
                        retouches, offsets)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         if isinstance(exc, ProjectError):
             raise
-        raise ProjectError(f"Poškozený project.json: {exc}") from exc
+        raise ProjectError(tr("Poškozený project.json: {0}", exc)) from exc
 
 
 def load_project_file(path: str | Path) -> tuple[Project, dict[str, np.ndarray]]:
@@ -255,36 +267,40 @@ def load_project_file(path: str | Path) -> tuple[Project, dict[str, np.ndarray]]
     try:
         zf = zipfile.ZipFile(path)
     except (OSError, zipfile.BadZipFile) as exc:
-        raise ProjectError(f"Nelze otevřít projekt: {exc}") from exc
+        raise ProjectError(tr("Nelze otevřít projekt: {0}", exc)) from exc
     with zf:
         entries = zf.infolist()
         if len(entries) > MAX_ARCHIVE_ENTRIES:
-            raise ProjectError("Archiv obsahuje příliš mnoho položek.")
+            raise ProjectError(tr("Archiv obsahuje příliš mnoho položek."))
         infos = {i.filename: i for i in entries}
         for name in infos:
             if name != "project.json" and not _MASK_NAME.match(name):
-                raise ProjectError(f"Nepovolená položka v archivu: {name!r}.")
+                raise ProjectError(tr("Nepovolená položka v archivu: {0!r}.",
+                                      name))
         if "project.json" not in infos:
-            raise ProjectError("Archiv neobsahuje project.json.")
+            raise ProjectError(tr("Archiv neobsahuje project.json."))
         if infos["project.json"].file_size > MAX_JSON:
-            raise ProjectError("project.json je příliš velký.")
+            raise ProjectError(tr("project.json je příliš velký."))
         try:
             raw = json.loads(zf.read("project.json").decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
-            raise ProjectError(f"Neplatný JSON: {exc}") from exc
+            raise ProjectError(tr("Neplatný JSON: {0}", exc)) from exc
         project = _validate(raw)
         masks: dict[str, np.ndarray] = {}
         for name, info in infos.items():
             if name == "project.json":
                 continue
             if info.file_size > MAX_MASK_BYTES:
-                raise ProjectError(f"Maska {name} je příliš velká.")
+                raise ProjectError(tr("Maska {0} je příliš velká.",
+                                      name))
             data = zf.read(info)
             if _png_pixels(data) > MAX_MASK_PIXELS:
-                raise ProjectError(f"Maska {name} má příliš mnoho pixelů.")
+                raise ProjectError(tr("Maska {0} má příliš mnoho pixelů.",
+                                      name))
             arr = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
             if arr is None:
-                raise ProjectError(f"Maska {name} nejde dekódovat.")
+                raise ProjectError(tr("Maska {0} nejde dekódovat.",
+                                      name))
             masks[name[len("masks/"):-len(".png")]] = arr
     base = path.parent.resolve()
     for tile in project.tiles:

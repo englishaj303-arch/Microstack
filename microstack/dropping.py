@@ -9,6 +9,7 @@ Pravidla:
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,12 +36,10 @@ class DropPlan:
 
 def plan_drop(paths: list[str | Path]) -> DropPlan:
     plan = DropPlan()
-    seen: set[Path] = set()
+    seen: set[str] = set()
 
     def claim(files: list[Path]) -> list[Path]:
-        fresh = [f for f in files if f not in seen]
-        seen.update(fresh)
-        return fresh
+        return _fresh(files, seen)
 
     loose: list[Path] = []
     for raw in paths:
@@ -58,6 +57,23 @@ def plan_drop(paths: list[str | Path]) -> DropPlan:
             plan.ignored.append(path.name)
     plan.to_current = claim(sorted(loose, key=natural_key))
     return plan
+
+
+def _key(path: Path) -> str:
+    """Klíč duplicity: stejný soubor zadaný relativně/absolutně (na Windows i jinou velikostí
+    písmen). Bez resolve(), aby se nesahalo na síťové cesty."""
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _fresh(files: list[Path], seen: set[str]) -> list[Path]:
+    """Soubory, které v `seen` ještě nejsou; rovnou je tam zapíše."""
+    out = []
+    for f in files:
+        key = _key(f)
+        if key not in seen:
+            seen.add(key)
+            out.append(f)
+    return out
 
 
 def _plan_folder(folder: Path, plan: DropPlan, claim) -> None:
@@ -91,17 +107,16 @@ def merge_into(groups: dict[str, list[Path]], plan: DropPlan, current: str | Non
 
     Snímky, které už v některé dlaždici jsou, se nepřidají podruhé.
     """
-    have = {f for files in groups.values() for f in files}
+    have = {_key(f) for files in groups.values() for f in files}
     added = new_tiles = 0
     for name, files in plan.groups.items():
-        fresh = [f for f in files if f not in have]
+        fresh = _fresh(files, have)
         if not fresh:
             continue
         groups[_unique(groups, name)] = fresh
-        have.update(fresh)
         added += len(fresh)
         new_tiles += 1
-    fresh = [f for f in plan.to_current if f not in have]
+    fresh = _fresh(plan.to_current, have)
     if fresh:
         target = current if current in groups else (next(reversed(groups)) if groups else None)
         if target is None:

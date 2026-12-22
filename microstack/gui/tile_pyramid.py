@@ -11,6 +11,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from ..i18n import tr
+
 
 def tone_map_to_8bit(img: np.ndarray, gamma: float = 1.0,
                      black: float = 0.0, white: float = 1.0) -> np.ndarray:
@@ -41,11 +43,11 @@ class Tone:
 
     def __post_init__(self):
         if not (0.0 <= self.black < self.white <= 1.0):
-            raise ValueError("Musí platit 0 <= černý bod < bílý bod <= 1.")
+            raise ValueError(tr("Musí platit 0 <= černý bod < bílý bod <= 1."))
         if not 0.1 <= self.gamma <= 10.0:
-            raise ValueError("Gamma musí být v rozsahu 0,1–10.")
+            raise ValueError(tr("Gamma musí být v rozsahu 0,1–10."))
         if not -1.0 <= self.contrast <= 1.0:
-            raise ValueError("Kontrast musí být v rozsahu -1..1.")
+            raise ValueError(tr("Kontrast musí být v rozsahu -1..1."))
 
     @property
     def is_identity(self) -> bool:
@@ -133,7 +135,7 @@ class ImagePyramid:
     def level_for_scale(self, scale: float) -> int:
         """Nejhrubší úroveň, která ještě není řidší než požadované zvětšení."""
         if scale <= 0:
-            raise ValueError("scale musí být kladné.")
+            raise ValueError(tr("scale musí být kladné."))
         k = int(math.floor(math.log2(1.0 / scale))) if scale < 1 else 0
         return int(min(max(k, 0), len(self.levels) - 1))
 
@@ -142,7 +144,7 @@ class ImagePyramid:
         w, h = self.size
         x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
         if x1 <= x0 or y1 <= y0:
-            raise ValueError("Prázdná oblast.")
+            raise ValueError(tr("Prázdná oblast."))
         k = self.level_for_scale(scale)
         if k == 0:
             return apply_tone(self.source[y0:y1, x0:x1], self.tone), 0

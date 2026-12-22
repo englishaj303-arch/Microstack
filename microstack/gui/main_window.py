@@ -1,6 +1,7 @@
 """Hlavní okno: strom projektu, dvojitý synchronizovaný náhled, záložky, filmstrip."""
 from __future__ import annotations
 
+import html
 import math
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -12,6 +13,7 @@ from PySide6.QtCore import QFileSystemWatcher, QSize, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -42,6 +44,7 @@ from ..depth import hillshade_rgb, line_profile
 from ..dropping import merge_into, plan_drop
 from ..files import SAVE_EXT, list_images, load_image, safe_name, save_image
 from ..grid import apply_offsets, compose_grid
+from ..i18n import set_language, tr, variants
 from ..monitor import FolderMonitor, LiveCapture
 from ..pipeline import build_groups, run_project
 from ..project import (
@@ -61,8 +64,9 @@ from ..retouch import (
     replay_strokes,
     source_map_to_rgb,
 )
-from ..settings import Settings, SettingsError, expand_template
+from ..settings import Settings, SettingsError, expand_template, saved_language
 from ..userdir import backup_corrupt, user_dir, write_log
+from . import safe
 from .dialogs import BatchDialog, PreferencesDialog
 from .icons import GREEN, app_icon, icon
 from .panels import RenderingPanel, RetouchingPanel, SavingPanel, TextScalePanel
@@ -76,12 +80,13 @@ from .viewport import ImageView, to_qimage
 TABS = ("Skládání", "Retuš", "Tón", "Dlaždice", "Hloubka", "Text a měřítko", "Ukládání")
 RETOUCH_TAB, TONE_TAB, TILES_TAB, DEPTH_TAB = 1, 2, 3, 4
 LIVE_POLL_MS = 1000
+RESULT_HINT = "Výsledek se zobrazí po stisknutí „Vyrenderovat“"
 
 
 def _file_date(path: Path) -> str:
     """Datum a čas změny souboru pro seznam snímků."""
     try:
-        return datetime.fromtimestamp(path.stat().st_mtime).strftime("%d.%m.%Y %H:%M")
+        return datetime.fromtimestamp(path.stat().st_mtime).strftime(tr("%d.%m.%Y %H:%M"))
     except OSError:
         return ""
 
@@ -147,6 +152,8 @@ class MainWindow(QMainWindow):
         self.groups: dict[str, list[Path]] = {}
         self.outputs: list[OutputItem] = []
         self.pool = QThreadPool.globalInstance()
+        self._close_after_cancel = False
+        self._loaded_warps: dict[str, list] = {}
         self.worker: Worker | None = None
         self.last_run: dict | None = None
         self._pending: tuple | None = None
@@ -184,27 +191,36 @@ class MainWindow(QMainWindow):
         self.settings_path = cfg_dir / "settings.json"
         self.calibration_path = cfg_dir / "calibrations.json"
         notes = []
+        set_language(saved_language(self.settings_path))
         try:
             self.settings = Settings.load(self.settings_path)
         except SettingsError as exc:
             self.settings = Settings()
             saved = backup_corrupt(self.settings_path)
-            write_log(f"Poškozené předvolby: {exc}")
-            notes.append(f"Předvolby: {exc} Použity výchozí"
-                         + (f"; poškozený soubor je zazálohován jako {saved.name}." if saved
+            write_log(tr("Poškozené předvolby: {0}", exc))
+            notes.append(tr("Předvolby: {0} Použity výchozí", exc)
+                         + (tr("; poškozený soubor je zazálohován jako {0}.",
+                               saved.name) if saved
                             else "."))
         try:
             self.store = CalibrationStore.load(self.calibration_path)
         except CalibrationError as exc:
             self.store = CalibrationStore()
             saved = backup_corrupt(self.calibration_path)
-            write_log(f"Poškozené kalibrace: {exc}")
-            notes.append(f"Kalibrace: {exc}"
-                         + (f" Poškozený soubor je zazálohován jako {saved.name}." if saved
+            write_log(tr("Poškozené kalibrace: {0}", exc))
+            notes.append(tr("Kalibrace: {0}", exc)
+                         + (tr(" Poškozený soubor je zazálohován jako {0}.",
+                               saved.name) if saved
                             else ""))
         self.thumbs = ThumbLoader(self)
+        app = QApplication.instance()
+        if app is not None:                  # i při ukončení aplikace bez zavření okna
+            app.aboutToQuit.connect(self.thumbs.shutdown)
         self._frame_items: dict[str, QTreeWidgetItem] = {}
         self._source_info = ""
+        self._busy_label = ""
+        self._labels_pending = False
+        self._views_equal = True
         self._pair_mode = "side"
         self._syncing_slider = False
         self._build_ui()
@@ -221,7 +237,7 @@ class MainWindow(QMainWindow):
         outer = QVBoxLayout(root)
         self.tabbar = QTabBar()
         for name in TABS:
-            self.tabbar.addTab(name)
+            self.tabbar.addTab(tr(name))
         outer.addWidget(self.tabbar, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self.left_view, self.right_view = ImageView(), ImageView()
@@ -234,14 +250,17 @@ class MainWindow(QMainWindow):
         self.right_view.picked.connect(self._picked)
         self.right_view.arrow.connect(self._arrow)
         self.left_view.set_placeholder(
-            "Přetáhni sem snímky nebo složku\nnebo použij Soubor → Otevřít snímky")
-        self.right_view.set_placeholder("Výsledek se zobrazí po stisknutí „Vyrenderovat“")
-        self.pane_source = ViewPane("ZDROJ – původní snímek", "source", self.left_view)
-        self.pane_result = ViewPane("VÝSLEDEK", "result", self.right_view)
-        self.pane_source.set_detail("vyber snímek v seznamu vpravo")
-        self.pane_result.set_detail("zatím nic nevyrenderováno")
+            tr("Přetáhni sem snímky nebo složku\nnebo použij Soubor → Otevřít snímky"))
+        self.right_view.set_placeholder(tr(RESULT_HINT))
+        self.pane_source = ViewPane(tr("ZDROJ – původní snímek"), "source", self.left_view)
+        self.pane_result = ViewPane(tr("VÝSLEDEK"), "result", self.right_view)
+        self.pane_source.set_detail(tr("vyber snímek v seznamu vpravo"))
+        self.pane_result.set_detail(tr("zatím nic nevyrenderováno"))
         self.views = QSplitter()
         self.views.setChildrenCollapsible(False)
+        self.views.setStretchFactor(0, 1)
+        self.views.setStretchFactor(1, 1)
+        self.views.splitterMoved.connect(lambda *_: setattr(self, "_views_equal", False))
         self.views.addWidget(self.pane_source)
         self.views.addWidget(self.pane_result)
         views = self.views
@@ -261,7 +280,7 @@ class MainWindow(QMainWindow):
         self.tree.itemChanged.connect(self._tree_item_changed)
         self.side_split = QSplitter(Qt.Orientation.Vertical)
         self.side_split.setChildrenCollapsible(False)
-        self.list_title = QLabel("Zdrojové snímky:")
+        self.list_title = QLabel(tr("Zdrojové snímky:"))
         self.list_title.setObjectName("listTitle")
         list_box = QWidget()
         list_lay = QVBoxLayout(list_box)
@@ -270,21 +289,34 @@ class MainWindow(QMainWindow):
         list_lay.addWidget(self.list_title)
         list_lay.addWidget(self.tree, 1)
         buttons = QHBoxLayout()
-        for name, tip, slot in (("open", "Přidat snímky do seznamu…", self.add_images),
-                                ("remove", "Odebrat vybrané snímky ze seznamu (Delete)",
+        for name, tip, slot in (("open", tr("Přidat snímky do seznamu…"), self.add_images),
+                                ("remove", tr("Odebrat vybrané snímky ze seznamu (Delete)"),
                                  self._remove_frames),
-                                ("clear", "Vyprázdnit celý seznam", self._clear_frames)):
+                                ("clear", tr("Vyprázdnit celý seznam"), self._clear_frames)):
             buttons.addWidget(self._mini_button(name, tip, slot))
         buttons.addStretch(1)
-        buttons.addWidget(self._mini_button("down", "Posunout vybrané snímky dolů",
+        buttons.addWidget(self._mini_button("down", tr("Posunout vybrané snímky dolů"),
                                             lambda: self._move_frames(1)))
-        buttons.addWidget(self._mini_button("up", "Posunout vybrané snímky nahoru",
+        buttons.addWidget(self._mini_button("up", tr("Posunout vybrané snímky nahoru"),
                                             lambda: self._move_frames(-1)))
         list_lay.addLayout(buttons)
         self.side_split.addWidget(list_box)
         side_lay.addWidget(self.side_split, 1)
+        footer = QHBoxLayout()           # vždy viditelné, mimo posuvné panely
+        self.reset_button = QPushButton(tr("Obnovit výchozí"))
+        self.reset_button.setToolTip(tr("Obnoví výchozí nastavení skládání (metoda, poloměr, "
+                                        "vyhlazení, příprava snímků, mozaika)"))
+        self.reset_button.clicked.connect(lambda: self.rendering.reset())
+        self.render_button = QPushButton(icon("render", GREEN, 18), tr("Vyrenderovat"))
+        self.render_button.setObjectName("renderButton")
+        self.render_button.setToolTip(tr("Vyrenderovat výsledek ze zaškrtnutých snímků "
+                                         "(Ctrl+R)"))
+        self.render_button.clicked.connect(self.render)
+        footer.addWidget(self.reset_button)
+        footer.addStretch(1)
+        footer.addWidget(self.render_button)
+        side_lay.addLayout(footer)
         self.rendering = RenderingPanel()
-        self.rendering.renderRequested.connect(self.render)
         self.retouch = RetouchingPanel()
         self.retouch.paintToggled.connect(lambda _on: self._update_paint_mode())
         self.retouch.size.valueChanged.connect(lambda _v: self._update_paint_mode())
@@ -318,7 +350,7 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(scroll)
         self.tabbar.currentChanged.connect(self._tab_changed)
         self.side_split.addWidget(self.stack)
-        self.side_split.setStretchFactor(0, 3)
+        self.side_split.setStretchFactor(0, 5)
         self.side_split.setStretchFactor(1, 2)
         side.setFixedWidth(410)
 
@@ -332,7 +364,7 @@ class MainWindow(QMainWindow):
         self.film.setFlow(QListWidget.Flow.LeftToRight)
         self.film.setWrapping(False)
         self.film.setIconSize(QSize(96, 96))
-        self.film.setFixedHeight(132)
+        self.film.setFixedHeight(128)
         self.film.itemSelectionChanged.connect(self._output_selected)
         self.film.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.film.customContextMenuRequested.connect(self._film_menu)
@@ -344,10 +376,10 @@ class MainWindow(QMainWindow):
         film_row = QHBoxLayout()
         film_row.addWidget(self.film, 1)
         film_buttons = QVBoxLayout()
-        film_buttons.addWidget(self._mini_button("save", "Uložit vybraný výstup… (Ctrl+S)",
+        film_buttons.addWidget(self._mini_button("save", tr("Uložit vybraný výstup… (Ctrl+S)"),
                                                  lambda: self.save_selected(".tif", 16)))
         film_buttons.addStretch(1)
-        film_buttons.addWidget(self._mini_button("settings", "Nastavení ukládání",
+        film_buttons.addWidget(self._mini_button("settings", tr("Nastavení ukládání"),
                                                  lambda: self.tabbar.setCurrentIndex(6)))
         film_row.addLayout(film_buttons)
         outer.addLayout(film_row)
@@ -356,27 +388,31 @@ class MainWindow(QMainWindow):
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
         self.progress.setVisible(False)
-        self.cancel_button = QPushButton("Storno")
+        self.progress.setFixedWidth(260)
+        self.progress.setTextVisible(True)
+        self.cancel_button = QPushButton(tr("Zrušit výpočet"))
         self.cancel_button.setVisible(False)
         self.cancel_button.clicked.connect(self._cancel)
         self.zoom_label = QLabel("")
         status = self.statusBar()
-        status.addWidget(self.progress, 1)
-        status.addWidget(self.cancel_button)
+        # trvalé prvky: showMessage() by dočasné (addWidget) schovával, takže by se průběh
+        # a tlačítko Zrušit vůbec neukázaly
+        status.addPermanentWidget(self.progress)
+        status.addPermanentWidget(self.cancel_button)
         status.addPermanentWidget(self.zoom_label)
-        status.addPermanentWidget(self._mini_button("one", "Přiblížení 100 % (1 : 1)",
+        status.addPermanentWidget(self._mini_button("one", tr("Přiblížení 100 % (1 : 1)"),
                                                     lambda: self._set_zoom(100.0)))
-        status.addPermanentWidget(self._mini_button("fit", "Přizpůsobit oknu (Ctrl+0)",
+        status.addPermanentWidget(self._mini_button("fit", tr("Přizpůsobit oknu (Ctrl+0)"),
                                                     self._fit_all))
-        status.addPermanentWidget(self._mini_button("zoom_out", "Oddálit",
+        status.addPermanentWidget(self._mini_button("zoom_out", tr("Oddálit"),
                                                     lambda: self._zoom_step(1 / 1.25)))
         self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
         self.zoom_slider.setRange(0, 1000)
         self.zoom_slider.setFixedWidth(130)
-        self.zoom_slider.setToolTip("Přiblížení (2 % – 3200 %)")
+        self.zoom_slider.setToolTip(tr("Přiblížení (2 % – 3200 %)"))
         self.zoom_slider.valueChanged.connect(self._slider_zoom)
         status.addPermanentWidget(self.zoom_slider)
-        status.addPermanentWidget(self._mini_button("zoom_in", "Přiblížit",
+        status.addPermanentWidget(self._mini_button("zoom_in", tr("Přiblížit"),
                                                     lambda: self._zoom_step(1.25)))
 
     def _build_menu(self) -> None:
@@ -387,41 +423,45 @@ class MainWindow(QMainWindow):
             act.triggered.connect(slot)
             return act
 
-        file_menu = self.menuBar().addMenu("Soubor")
-        file_menu.addAction(action("Otevřít snímky…", self.open_files, "Ctrl+O"))
-        file_menu.addAction(action("Otevřít složku (dlaždice)…", self.open_folder, "Ctrl+Alt+O"))
-        file_menu.addAction(action("Přidat snímky do seznamu…", self.add_images, "Ctrl+Shift+O"))
+        file_menu = self.menuBar().addMenu(tr("Soubor"))
+        file_menu.addAction(action(tr("Otevřít snímky…"), self.open_files, "Ctrl+O"))
+        file_menu.addAction(action(tr("Otevřít složku (dlaždice)…"), self.open_folder,
+                                   "Ctrl+Alt+O"))
+        file_menu.addAction(action(tr("Přidat snímky do seznamu…"), self.add_images,
+                                   "Ctrl+Shift+O"))
         file_menu.addSeparator()
-        file_menu.addAction(action("Dávkové zpracování…", self.open_batch, "F7"))
+        file_menu.addAction(action(tr("Dávkové zpracování…"), self.open_batch, "F7"))
         file_menu.addSeparator()
-        file_menu.addAction(action("Sledovat složku (živé snímání)…", self.start_live))
-        file_menu.addAction(action("Živé snímání: další dlaždice", self.live_next_tile, "F8"))
-        file_menu.addAction(action("Živé snímání: náhled hned", self.live_preview_now, "F9"))
-        file_menu.addAction(action("Živé snímání: ukončit sledování", self.stop_live))
+        file_menu.addAction(action(tr("Sledovat složku (živé snímání)…"), self.start_live))
+        file_menu.addAction(action(tr("Živé snímání: další dlaždice"), self.live_next_tile, "F8"))
+        file_menu.addAction(action(tr("Živé snímání: náhled hned"), self.live_preview_now, "F9"))
+        file_menu.addAction(action(tr("Živé snímání: ukončit sledování"), self.stop_live))
         file_menu.addSeparator()
-        file_menu.addAction(action("Uložit…", lambda: self.save_selected(".tif", 16), "Ctrl+S"))
-        file_menu.addAction(action("Uložit vše…", lambda: self.save_all(".tif", 16),
+        file_menu.addAction(action(tr("Uložit…"), lambda: self.save_selected(".tif", 16), "Ctrl+S"))
+        file_menu.addAction(action(tr("Uložit vše…"), lambda: self.save_all(".tif", 16),
                                    "Ctrl+Shift+S"))
         file_menu.addSeparator()
-        file_menu.addAction(action("Uložit projekt…", self.save_project, "Ctrl+Shift+P"))
-        file_menu.addAction(action("Načíst projekt…", self.load_project))
+        file_menu.addAction(action(tr("Uložit projekt…"), self.save_project, "Ctrl+Shift+P"))
+        file_menu.addAction(action(tr("Načíst projekt…"), self.load_project))
         file_menu.addSeparator()
-        file_menu.addAction(action("Konec", self.close))
-        edit_menu = self.menuBar().addMenu("Úpravy")
-        edit_menu.addAction(action("Vyrenderovat", self.render, "Ctrl+R"))
-        edit_menu.addAction(action("Zpět (retuš)", self._undo, "Ctrl+Z"))
-        edit_menu.addAction(action("Znovu (retuš)", self._redo, "Ctrl+Y"))
+        file_menu.addAction(action(tr("Konec"), self.close))
+        edit_menu = self.menuBar().addMenu(tr("Úpravy"))
+        self.act_render_menu = action(tr("Vyrenderovat"), self.render, "Ctrl+R")
+        edit_menu.addAction(self.act_render_menu)
+        edit_menu.addAction(action(tr("Zpět (retuš)"), self._undo, "Ctrl+Z"))
+        edit_menu.addAction(action(tr("Znovu (retuš)"), self._redo, "Ctrl+Y"))
         edit_menu.addSeparator()
-        edit_menu.addAction(action("Předvolby…", self.open_preferences, "Ctrl+Alt+P"))
-        view_menu = self.menuBar().addMenu("Zobrazení")
-        self.two_views = action("Zdroj i výsledek (2 okna)", self._toggle_views)
+        edit_menu.addAction(action(tr("Předvolby…"), self.open_preferences, "Ctrl+Alt+P"))
+        view_menu = self.menuBar().addMenu(tr("Zobrazení"))
+        self.two_views = action(tr("Zdroj i výsledek (2 okna)"), self._toggle_views)
         self.two_views.setCheckable(True)
         self.two_views.setChecked(True)
         view_menu.addAction(self.two_views)
-        view_menu.addAction(action("Přizpůsobit oknu", self._fit_all, "Ctrl+0"))
-        help_menu = self.menuBar().addMenu("Nápověda")
-        help_menu.addAction(action("Ovládání a zkratky", self.show_help, "F1"))
-        help_menu.addAction(action("O programu", self.show_about))
+        view_menu.addAction(action(tr("Přizpůsobit oknu"), self._fit_all, "Ctrl+0"))
+        view_menu.addAction(action(tr("Okna stejně velká"), self._reset_views))
+        help_menu = self.menuBar().addMenu(tr("Nápověda"))
+        help_menu.addAction(action(tr("Ovládání a zkratky"), self.show_help, "F1"))
+        help_menu.addAction(action(tr("O programu"), self.show_about))
 
     # ---------- panel nástrojů ----------
     def _mini_button(self, name: str, tip: str, slot) -> QToolButton:
@@ -436,7 +476,7 @@ class MainWindow(QMainWindow):
         return button
 
     def _build_toolbar(self) -> None:
-        bar = QToolBar("Nástroje")
+        bar = QToolBar(tr("Nástroje"))
         bar.setMovable(False)
         bar.setFloatable(False)
         bar.setIconSize(QSize(22, 22))
@@ -451,45 +491,50 @@ class MainWindow(QMainWindow):
             a.triggered.connect(slot)
             return a
 
-        bar.addAction(act("open", "Otevřít snímky", "Otevřít snímky (Ctrl+O)", self.open_files))
+        bar.addAction(act("open", tr("Otevřít snímky"), tr("Otevřít snímky (Ctrl+O)"),
+                          self.open_files))
         bar.addSeparator()
         group = QActionGroup(self)
         group.setExclusive(True)
-        self.act_side = act("side", "Vedle sebe", "Zdroj a výsledek vedle sebe",
+        self.act_side = act("side", tr("Vedle sebe"), tr("Zdroj a výsledek vedle sebe"),
                             lambda: self._set_view_mode("side"), checkable=True)
-        self.act_stack = act("stack", "Pod sebou", "Zdroj a výsledek pod sebou",
+        self.act_stack = act("stack", tr("Pod sebou"), tr("Zdroj a výsledek pod sebou"),
                              lambda: self._set_view_mode("stack"), checkable=True)
-        self.act_single = act("single", "Jen výsledek", "Jen výsledek (skrýt zdrojový snímek)",
+        self.act_single = act("single", tr("Jen výsledek"),
+                              tr("Jen výsledek (skrýt zdrojový snímek)"),
                               lambda: self._set_view_mode("single"), checkable=True)
         for a in (self.act_side, self.act_stack, self.act_single):
             group.addAction(a)
             bar.addAction(a)
         self.act_side.setChecked(True)
         bar.addSeparator()
-        self.act_render = act("render", "Vyrenderovat", "Vyrenderovat výsledek ze zaškrtnutých "
-                              "snímků (Ctrl+R)", self.render, color=GREEN)
+        self.act_render = act("render", tr("Vyrenderovat"),
+                              tr("Vyrenderovat výsledek ze zaškrtnutých snímků (Ctrl+R)"),
+                              self.render, color=GREEN)
         bar.addAction(self.act_render)
         bar.widgetForAction(self.act_render).setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         bar.addSeparator()
-        bar.addAction(act("help", "Nápověda", "Ovládání a zkratky (F1)", self.show_help))
+        bar.addAction(act("help", tr("Nápověda"), tr("Ovládání a zkratky (F1)"), self.show_help))
 
     def _finish_ui(self) -> None:
         """Dokončení po sestavení všeho: nápovědy ve stavovém řádku a přetahování souborů."""
         for widget in self.findChildren(QWidget):
             tip = widget.toolTip()
-            if tip and not widget.statusTip():
+            # "<qt>…" jsou tooltipy s daty; ve stavovém řádku by se značky ukázaly doslova
+            if tip and not tip.startswith("<qt>") and not widget.statusTip():
                 widget.setStatusTip(tip.splitlines()[0])
         # přetažení souborů má zpracovat jen okno; vnořené prvky (např. textová pole) by
         # je jinak odmítly
         for widget in self.findChildren(QWidget):
             widget.setAcceptDrops(False)
-        self.drop_overlay = QLabel("Pusť sem snímky nebo složky\n(přidají se do seznamu)",
+        self.drop_overlay = QLabel(tr("Pusť sem snímky nebo složky\n(přidají se do seznamu)"),
                                    self.centralWidget())
         self.drop_overlay.setObjectName("dropOverlay")
         self.drop_overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.drop_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.drop_overlay.hide()
+        safe.plain_labels(self)             # popisky s názvy z projektů = čistý text, ne HTML
 
     # ---------- přetažení souborů ----------
     @staticmethod
@@ -527,7 +572,7 @@ class MainWindow(QMainWindow):
     def add_paths(self, paths: list[Path]) -> None:
         """Přidá přetažené soubory a složky do seznamu (nebo otevře projekt .mstack)."""
         if self.worker is not None:
-            self.statusBar().showMessage("Počkej na dokončení výpočtu a zkus to znovu.", 5000)
+            self.statusBar().showMessage(tr("Počkej na dokončení výpočtu a zkus to znovu."), 5000)
             return
         plan = plan_drop(paths)
         if plan.project is not None:
@@ -535,13 +580,13 @@ class MainWindow(QMainWindow):
             return
         if plan.empty:
             self.statusBar().showMessage(
-                "V přetažených položkách nejsou žádné podporované snímky "
-                "(.tif .png .jpg .bmp).", 8000)
+                tr("V přetažených položkách nejsou žádné podporované snímky (.tif .png .jpg "
+                   ".bmp)."), 8000)
             return
         self.stop_live()
         added, new_tiles = merge_into(self.groups, plan, self._current_tile_name())
         if not added:
-            self.statusBar().showMessage("Všechny přetažené snímky už v seznamu jsou.", 6000)
+            self.statusBar().showMessage(tr("Všechny přetažené snímky už v seznamu jsou."), 6000)
             return
         enabled = self._enabled_map()
         self._fill_tree(enabled)
@@ -549,14 +594,18 @@ class MainWindow(QMainWindow):
                       if str(p) in self._frame_items), None)
         if first is not None and not self.tree.selectedItems():
             self.tree.setCurrentItem(self._frame_items[str(first)])
-        text = f"Přidáno {added} snímků" + (f", nových dlaždic: {new_tiles}" if new_tiles else "")
+        text = tr("Přidáno {0} snímků", added)
+        if new_tiles:
+            text += tr(", nových dlaždic: {0}", new_tiles)
         if plan.ignored:
-            text += f". Přeskočeno: {len(plan.ignored)} (nepodporované položky)"
+            text += tr(". Přeskočeno: {0} (nepodporované položky)",
+                       len(plan.ignored))
         self.statusBar().showMessage(text, 8000)
 
     def add_images(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "Přidat snímky", "",
-                                                "Obrázky (*.tif *.tiff *.png *.jpg *.jpeg *.bmp)")
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("Přidat snímky"), "",
+                                                tr("Obrázky (*.tif *.tiff *.png *.jpg *.jpeg "
+                                                   "*.bmp)"))
         if paths:
             self.add_paths([Path(p) for p in paths])
 
@@ -591,7 +640,8 @@ class MainWindow(QMainWindow):
         self.groups = {k: v for k, v in self.groups.items() if v}
         self.tile_offsets.clear()
         self._fill_tree(enabled)
-        self.statusBar().showMessage(f"Ze seznamu odebráno snímků: {len(picked)}", 5000)
+        self.statusBar().showMessage(tr("Ze seznamu odebráno snímků: {0}",
+                                        len(picked)), 5000)
 
     def _clear_frames(self) -> None:
         if not self.groups or self.worker is not None:
@@ -600,7 +650,7 @@ class MainWindow(QMainWindow):
         self.groups = {}
         self.tile_offsets.clear()
         self._fill_tree()
-        self.statusBar().showMessage("Seznam snímků vyprázdněn.", 5000)
+        self.statusBar().showMessage(tr("Seznam snímků vyprázdněn."), 5000)
 
     def _move_frames(self, delta: int) -> None:
         """Posune vybrané snímky o jedno místo nahoru (−1) nebo dolů (+1) v rámci dlaždice."""
@@ -624,27 +674,29 @@ class MainWindow(QMainWindow):
 
     # ---------- nápověda ----------
     def show_help(self) -> None:
-        QMessageBox.information(self, "Ovládání MicroStack", (
-            "<b>Přidání snímků</b><br>Přetáhni soubory nebo složky do okna, nebo "
-            "Soubor → Otevřít snímky (Ctrl+O) / Přidat snímky (Ctrl+Shift+O). Složka s "
-            "podsložkami = každá podsložka je jedna dlaždice mozaiky.<br><br>"
-            "<b>Okna</b><br>Vlevo je <i>zdrojový snímek</i> (vybraný v seznamu), vpravo "
-            "<i>výsledek</i> (vybraný ve filmstripu dole). Obě okna se posouvají a zvětšují "
-            "společně.<br><br>"
-            "<b>Zkratky</b><br>Ctrl+R vyrenderovat · Ctrl+0 přizpůsobit oknu · Ctrl+S uložit · "
-            "Ctrl+Z / Ctrl+Y zpět / znovu · Delete odebrat vybraný snímek ze seznamu "
-            "(ve filmstripu výstup) · Esc ukončit štětec · F7 dávka · F8 / F9 živé snímání · "
-            "F1 tato nápověda.<br><br>"
-            "<b>Myš</b><br>Kolečko = přiblížení, tažení = posun obrazu."))
+        QMessageBox.information(self, tr("Ovládání MicroStack"), (
+            tr("<b>Přidání snímků</b><br>Přetáhni soubory nebo složky do okna, nebo Soubor → "
+               "Otevřít snímky (Ctrl+O) / Přidat snímky (Ctrl+Shift+O). Složka s podsložkami "
+               "= každá podsložka je jedna dlaždice mozaiky.<br><br><b>Okna</b><br>Vlevo je "
+               "<i>zdrojový snímek</i> (vybraný v seznamu), vpravo <i>výsledek</i> (vybraný "
+               "ve filmstripu dole). Obě okna se posouvají a zvětšují "
+               "společně.<br><br><b>Zkratky</b><br>Ctrl+R vyrenderovat · Ctrl+0 přizpůsobit "
+               "oknu · Ctrl+S uložit · Ctrl+Z / Ctrl+Y zpět / znovu · Delete odebrat vybraný "
+               "snímek ze seznamu (ve filmstripu výstup) · Esc ukončit štětec · F7 dávka · "
+               "F8 / F9 živé snímání · F1 tato nápověda.<br><br><b>Myš</b><br>Kolečko = "
+               "přiblížení, tažení = posun obrazu.")))
 
     def show_about(self) -> None:
         import sys
 
         from PySide6 import __version__ as pyside_version
-        QMessageBox.about(self, "O programu MicroStack", (
-            f"<b>MicroStack {__version__}</b><br>Skládání ostrých snímků a mozaik z "
-            f"mikroskopu.<br><br>Python {sys.version.split()[0]} · PySide6 {pyside_version}<br>"
-            f"Předvolby a log: {user_dir()}"))
+        QMessageBox.about(self, tr("O programu MicroStack"), (
+            tr("<b>MicroStack {0}</b><br>Skládání ostrých snímků a mozaik z "
+               "mikroskopu.<br><br>Python {1} · PySide6 {2}<br>Předvolby a log: {3}",
+               __version__,
+               sys.version.split()[0],
+               pyside_version,
+               html.escape(str(user_dir())))))
 
     def _apply_settings(self) -> None:
         for view in (self.left_view, self.right_view):
@@ -652,8 +704,9 @@ class MainWindow(QMainWindow):
 
     # ---------- vstup ----------
     def open_files(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "Otevřít snímky", "",
-                                                "Obrázky (*.tif *.tiff *.png *.jpg *.jpeg *.bmp)")
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("Otevřít snímky"), "",
+                                                tr("Obrázky (*.tif *.tiff *.png *.jpg *.jpeg "
+                                                   "*.bmp)"))
         if paths:
             self.stop_live()
             self.tile_offsets.clear()
@@ -661,7 +714,7 @@ class MainWindow(QMainWindow):
             self._fill_tree()
 
     def open_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Složka s dlaždicemi (podsložky)")
+        folder = QFileDialog.getExistingDirectory(self, tr("Složka s dlaždicemi (podsložky)"))
         if not folder:
             return
         try:
@@ -669,10 +722,11 @@ class MainWindow(QMainWindow):
             if not groups and list_images(folder):
                 groups = {Path(folder).name: list_images(folder)}
         except OSError as exc:
-            QMessageBox.warning(self, "MicroStack", f"Složku nelze načíst: {exc}")
+            safe.warning(self, "MicroStack", tr("Složku nelze načíst: {0}",
+                                                exc))
             return
         if not groups:
-            QMessageBox.information(self, "MicroStack", "Složka neobsahuje žádné snímky.")
+            safe.information(self, "MicroStack", tr("Složka neobsahuje žádné snímky."))
             return
         self.stop_live()
         self.tile_offsets.clear()
@@ -682,21 +736,22 @@ class MainWindow(QMainWindow):
     def _fill_tree(self, enabled: dict[str, bool] | None = None) -> None:
         self.tree.clear()
         self._frame_items = {}
-        root = QTreeWidgetItem(["Projekt"])
-        self.tree.addTopLevelItem(root)
         for name, files in self.groups.items():
             node = QTreeWidgetItem([f"{name} ({len(files)})"])
             node.setData(0, Qt.ItemDataRole.UserRole + 1, name)
             # tristate + zaškrtávací políčko: jedním klikem se vypne/zapne celá dlaždice
             node.setFlags(node.flags() | Qt.ItemFlag.ItemIsAutoTristate
                           | Qt.ItemFlag.ItemIsUserCheckable)
-            root.addChild(node)
+            font = node.font(0)
+            font.setBold(True)
+            node.setFont(0, font)
+            self.tree.addTopLevelItem(node)
             for f in files:
                 child = QTreeWidgetItem([f"{f.name}\n{_file_date(f)}"])
                 on = True if enabled is None else enabled.get(str(f), True)
                 child.setCheckState(0, Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
                 child.setData(0, Qt.ItemDataRole.UserRole, str(f))
-                child.setToolTip(0, str(f))
+                child.setToolTip(0, safe.plain_tooltip(str(f)))
                 node.addChild(child)
                 self._frame_items[str(f)] = child
         self.tree.expandAll()
@@ -714,38 +769,53 @@ class MainWindow(QMainWindow):
         total = len(self._frame_items)
         on = sum(1 for it in self._frame_items.values()
                  if it.checkState(0) == Qt.CheckState.Checked)
-        self.list_title.setText("Zdrojové snímky:" if not total else
-                                f"Zdrojové snímky ({total}):" if on == total
-                                else f"Zdrojové snímky ({on}/{total}):")
+        self.list_title.setText(tr("Zdrojové snímky:") if not total else
+                                tr("Zdrojové snímky ({0}):",
+                                   total) if on == total
+                                else tr("Zdrojové snímky ({0}/{1}):",
+                                        on,
+                                        total))
 
     def _clear_source_view(self) -> None:
         self._preview_token += 1
         self._left_pyramid = None
         self.left_view.set_pyramid(None)
-        self.pane_source.set_detail("vyber snímek v seznamu vpravo")
+        self.pane_source.set_detail(tr("vyber snímek v seznamu vpravo"))
 
     def _tree_item_changed(self, item: QTreeWidgetItem, _column: int) -> None:
-        """Popisek dlaždice ukazuje, kolik jejích snímků je zapnuto: Tile_1 (3/5)."""
+        """Změna zaškrtnutí: popisky se přepočtou jednou po dokončení celé dávky změn.
+
+        Zaškrtnutí dlaždice vyvolá signál pro každý její snímek; přepočet popisku při každém
+        z nich byl kvadratický (u 2000 snímků ~6,5 s zamrznutí)."""
         node = item if item.childCount() else item.parent()
         if node is None or node.data(0, Qt.ItemDataRole.UserRole + 1) is None:
             return
-        total = node.childCount()
-        on = sum(node.child(i).checkState(0) == Qt.CheckState.Checked for i in range(total))
-        name = node.data(0, Qt.ItemDataRole.UserRole + 1)
-        text = f"{name} ({total})" if on == total else f"{name} ({on}/{total})"
-        if node.text(0) != text:
-            self.tree.blockSignals(True)
-            node.setText(0, text)
+        if not self._labels_pending:
+            self._labels_pending = True
+            QTimer.singleShot(0, self._refresh_labels)
+
+    def _refresh_labels(self) -> None:
+        """Popisek dlaždice ukazuje, kolik jejích snímků je zapnuto: Tile_1 (3/5)."""
+        self._labels_pending = False
+        self.tree.blockSignals(True)
+        try:
+            for gi in range(self.tree.topLevelItemCount()):
+                node = self.tree.topLevelItem(gi)
+                name = node.data(0, Qt.ItemDataRole.UserRole + 1)
+                total = node.childCount()
+                on = sum(1 for i in range(total)
+                         if node.child(i).checkState(0) == Qt.CheckState.Checked)
+                text = f"{name} ({total})" if on == total else f"{name} ({on}/{total})"
+                if node.text(0) != text:
+                    node.setText(0, text)
+        finally:
             self.tree.blockSignals(False)
         self._update_list_title()
 
     def _enabled_map(self) -> dict[str, bool]:
         result: dict[str, bool] = {}
-        root = self.tree.topLevelItem(0)
-        if root is None:
-            return result
-        for gi in range(root.childCount()):
-            node = root.child(gi)
+        for gi in range(self.tree.topLevelItemCount()):
+            node = self.tree.topLevelItem(gi)
             for fi in range(node.childCount()):
                 item = node.child(fi)
                 result[item.data(0, Qt.ItemDataRole.UserRole)] = \
@@ -770,7 +840,11 @@ class MainWindow(QMainWindow):
         parent = items[0].parent()
         tile = parent.data(0, Qt.ItemDataRole.UserRole + 1) if parent is not None else ""
         index = (parent.indexOfChild(items[0]) + 1, parent.childCount()) if parent else (1, 1)
-        self._source_info = f"{Path(path).name} · snímek {index[0]}/{index[1]} · {tile}"
+        self._source_info = tr("{0} · snímek {1}/{2} · {3}",
+                               Path(path).name,
+                               index[0],
+                               index[1],
+                               tile)
         self.pane_source.set_detail(self._source_info)
         self._load_preview(path)
 
@@ -795,7 +869,8 @@ class MainWindow(QMainWindow):
         def failed(message: str) -> None:
             self._previews.discard(worker)
             if token == self._preview_token:
-                self.statusBar().showMessage(f"Náhled nelze načíst: {message}", 8000)
+                self.statusBar().showMessage(tr("Náhled nelze načíst: {0}",
+                                                message), 8000)
 
         worker.signals.finished.connect(finished)
         worker.signals.failed.connect(failed)
@@ -805,19 +880,22 @@ class MainWindow(QMainWindow):
     # ---------- výpočet ----------
     def render(self) -> None:
         if self.worker is not None:
+            self.statusBar().showMessage(tr("Výpočet už běží – počkej na dokončení, nebo ho "
+                                            "zruš."),
+                                         4000)
             return
         if not self.groups:
-            QMessageBox.information(self, "MicroStack", "Nejdřív otevři snímky (Ctrl+O).")
+            safe.information(self, "MicroStack", tr("Nejdřív otevři snímky (Ctrl+O)."))
             return
         try:
             cfg, grid = self.rendering.config()
         except ValueError as exc:
-            QMessageBox.warning(self, "MicroStack", str(exc))
+            safe.warning(self, "MicroStack", str(exc))
             return
         cfg = self.settings.apply_to(cfg)
         groups = self._checked_groups()
         if not groups:
-            QMessageBox.information(self, "MicroStack", "Žádný snímek není zaškrtnutý.")
+            safe.information(self, "MicroStack", tr("Žádný snímek není zaškrtnutý."))
             return
         label = f"{cfg.method} {cfg.radius:g} {cfg.smoothing:g}"
         self._start_render(groups, cfg, grid, label)
@@ -833,9 +911,7 @@ class MainWindow(QMainWindow):
         worker.signals.finished.connect(lambda res, lb=label: self._on_finished(res, lb))
         worker.signals.failed.connect(self._on_failed)
         self.worker = worker
-        self.progress.setValue(0)
-        self.progress.setVisible(True)
-        self.cancel_button.setVisible(True)
+        self._set_busy(True, label)
         self.pool.start(worker)
 
     def _cancel(self) -> None:
@@ -844,37 +920,77 @@ class MainWindow(QMainWindow):
 
     def _end_task(self) -> None:
         self.worker = None
-        self.progress.setVisible(False)
-        self.cancel_button.setVisible(False)
+        self._set_busy(False)
+
+    def _set_busy(self, on: bool, label: str = "") -> None:
+        """Zapne nebo vypne všechny signály „počítám“ a znemožní opakované spuštění."""
+        self._busy_label = label if on else ""
+        self.progress.setValue(0)
+        self.progress.setFormat("%p %")
+        self.progress.setVisible(on)
+        self.cancel_button.setVisible(on)
+        for control in (self.render_button, self.act_render, self.act_render_menu):
+            control.setEnabled(not on)
+        self.render_button.setText(tr("Renderuji…") if on else tr("Vyrenderovat"))
+        hint = "" if on else tr(RESULT_HINT)    # nepřekrývat nápis o průběhu
+        self.right_view.set_placeholder(hint)
+        if on:
+            self.pane_result.set_busy(tr("Probíhá skládání ({0})…\n0 %",
+                                         label))
+            self.pane_result.set_detail(tr("probíhá skládání…"))
+            self.setWindowTitle(tr("MicroStack {0} – renderuji…",
+                                   __version__))
+        else:
+            self.pane_result.set_busy(None)
+            self.setWindowTitle(f"MicroStack {__version__}")
+            self._update_result_header()      # jen záhlaví; zoom a posun výsledku se nemění
 
     def _on_progress(self, frac: float, text: str) -> None:
+        percent = int(frac * 100)
         self.progress.setValue(int(frac * 1000))
         self.statusBar().showMessage(text)
+        if self.worker is not None:
+            self.render_button.setText(tr("Renderuji… {0} %",
+                                          percent))
+            self.pane_result.set_busy(tr("Probíhá skládání ({0})…\n{1}\n{2} %",
+                                         self._busy_label,
+                                         text,
+                                         percent))
+            self.setWindowTitle(tr("MicroStack {0} – renderuji {1} %",
+                                   __version__,
+                                   percent))
 
     def _on_failed(self, message: str) -> None:
         self._end_task()
-        QMessageBox.warning(self, "MicroStack", message)
+        if self._close_if_requested():
+            return
+        safe.warning(self, "MicroStack", message)
 
     def _on_finished(self, result, label: str) -> None:
         self._end_task()
         groups, cfg, grid = self._pending
         self.last_run = {"groups": groups, "cfg": cfg, "grid": grid, "result": result}
         if result.cancelled:
-            self.statusBar().showMessage("Úloha byla zrušena.", 5000)
+            self.statusBar().showMessage(tr("Úloha byla zrušena."), 5000)
         if result.grid is not None and grid is not None and grid.auto:
             g = result.grid
-            order = g.order if g.cells is None else "vlastní pořadí"
+            order = g.order if g.cells is None else tr("vlastní pořadí")
             conf = result.grid_confidence or 0.0
             self.statusBar().showMessage(
-                f"Auto-Grid: {g.rows}×{g.cols}, {order}, překryv "
-                f"{g.overlap_rows:.0%}/{g.overlap_cols:.0%}, spolehlivost {conf:.0%}", 15000)
+                tr("Auto-Grid: {0}×{1}, {2}, překryv {3:.0%}/{4:.0%}, spolehlivost {5:.0%}",
+                   g.rows,
+                   g.cols,
+                   order,
+                   g.overlap_rows,
+                   g.overlap_cols,
+                   conf), 15000)
             self.rendering.show_detected_grid(g)
-            if result.grid_low_confidence:
-                QMessageBox.warning(
+            if result.grid_low_confidence and not self._close_after_cancel:
+                safe.warning(
                     self, "MicroStack",
-                    "Auto-Grid si není jistý, jak dlaždice na sebe navazují "
-                    f"(spolehlivost {conf:.0%}). Zkontroluj mozaiku, případně zadej "
-                    "rozměry mřížky ručně.")
+                    tr("Auto-Grid si není jistý, jak dlaždice na sebe navazují (spolehlivost "
+                       "{0:.0%}). Zkontroluj mozaiku, případně zadej rozměry mřížky ručně.",
+                       conf))
         if result.mosaic is not None:
             ctx = context_from_result(result, groups, cfg)
             info = None
@@ -894,13 +1010,25 @@ class MainWindow(QMainWindow):
                     n_frames=len(result.frame_orders.get(name, [])))
         if result.errors:
             text = "\n".join(f"{k}: {v}" for k, v in result.errors.items())
-            QMessageBox.warning(self, "MicroStack", f"Některé kroky selhaly:\n{text}")
+            if not self._close_after_cancel:
+                safe.warning(self, "MicroStack", tr("Některé kroky selhaly:\n{0}",
+                                                    text))
+        self._close_if_requested()
+
+    def _close_if_requested(self) -> bool:
+        """Zavře okno, o jehož zavření uživatel požádal během výpočtu."""
+        if not self._close_after_cancel:
+            return False
+        self._close_after_cancel = False
+        QTimer.singleShot(0, self.close)
+        return True
 
     # ---------- výstupy ----------
     def _add_output(self, label: str, image: np.ndarray, bits: int, **extra) -> None:
         h, w = image.shape[:2]
         if h == 0 or w == 0:
-            self.statusBar().showMessage(f"Výstup {label!r} je prázdný a byl vynechán.", 8000)
+            self.statusBar().showMessage(tr("Výstup {0!r} je prázdný a byl vynechán.",
+                                            label), 8000)
             return
         self.outputs.append(OutputItem(label, image, bits, **extra))
         self._restore_retouch(self.outputs[-1])
@@ -918,7 +1046,7 @@ class MainWindow(QMainWindow):
         if self.film.itemAt(pos) is None:
             return
         menu = QMenu(self)
-        menu.addAction("Odebrat výstup (Delete)", self._remove_output)
+        menu.addAction(tr("Odebrat výstup (Delete)"), self._remove_output)
         menu.exec(self.film.viewport().mapToGlobal(pos))
 
     def _remove_output(self) -> None:
@@ -929,8 +1057,9 @@ class MainWindow(QMainWindow):
         row = self.film.row(items[0])
         out = self.outputs[items[0].data(Qt.ItemDataRole.UserRole)]
         if not out.saved:
-            answer = QMessageBox.question(
-                self, "MicroStack", f"Výstup „{out.label}“ není uložený. Odebrat ho?",
+            answer = safe.question(
+                self, "MicroStack", tr("Výstup „{0}“ není uložený. Odebrat ho?",
+                                       out.label),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
@@ -951,8 +1080,9 @@ class MainWindow(QMainWindow):
         else:
             self.right_view.set_pyramid(None)
             self.right_view.clear_overlay()
-            self.pane_result.set_detail("zatím nic nevyrenderováno")
-        self.statusBar().showMessage(f"Výstup „{out.label}“ odebrán.", 5000)
+            self.pane_result.set_detail(tr("zatím nic nevyrenderováno"))
+        self.statusBar().showMessage(tr("Výstup „{0}“ odebrán.",
+                                        out.label), 5000)
 
     def _leave_modes(self) -> None:
         """Esc vypne štětec, měření profilu a posun dlaždic."""
@@ -969,8 +1099,10 @@ class MainWindow(QMainWindow):
         self._measure.clear()
         self._nudge_tile = None
         self._nudge_image = None
+        self._nudge_layout = None
         self.right_view.clear_overlay()
         self._show_output()
+        self._restore_nudge_preview()
         self._refresh_retouch_panel()
         self._refresh_ext_panels()
 
@@ -987,13 +1119,20 @@ class MainWindow(QMainWindow):
                                       self.tone)
             if pyramid is out.pyramid and pyramid.tone != self.tone:
                 pyramid.set_tone(self.tone)
-            self.right_view.set_pyramid(pyramid)
+            if self.right_view.pyramid is not pyramid:      # stejný obraz = zachovat zoom a posun
+                self.right_view.set_pyramid(pyramid)
             self.tone_panel.set_histogram(histogram(out.image))
-            h, w = out.image.shape[:2]
-            self.pane_result.set_detail(f"{out.label} · {w}×{h} px · {out.bits} bit")
-        else:
-            self.pane_result.set_detail("zatím nic nevyrenderováno")
+        self._update_result_header()
         self._update_paint_mode()
+
+    def _update_result_header(self) -> None:
+        """Záhlaví výsledku podle vybraného výstupu (bez zásahu do zobrazení)."""
+        out = self._selected_output()
+        if out is None:
+            self.pane_result.set_detail(tr("zatím nic nevyrenderováno"))
+            return
+        h, w = out.image.shape[:2]
+        self.pane_result.set_detail(f"{out.label} · {w}×{h} px · {out.bits} bit")
 
     def insert_scale(self, um_per_px: float) -> None:
         out = self._selected_output()
@@ -1002,8 +1141,11 @@ class MainWindow(QMainWindow):
         base = out.image.astype(np.float32) / 65535.0 if out.image.dtype == np.uint16 \
             else out.image
         img, length = draw_scale_bar(base, um_per_px)
-        self._add_output(f"{out.label} + {length:g} µm", img, out.bits, depth=out.depth,
-                         source_map=out.source_map, n_frames=out.n_frames)
+        # souřadnice se měřítkem nemění, takže retuš ze zdrojových snímků funguje dál;
+        # `mosaic` se nepřebírá: posun dlaždic by skládal obraz znovu bez měřítka
+        self._add_output(f"{out.label} + {length:g} µm", img, out.bits, tile=out.tile,
+                         context=out.context, depth=out.depth, source_map=out.source_map,
+                         n_frames=out.n_frames)
 
     # ---------- retuš ----------
     def _session(self, out: OutputItem) -> RetouchSession:
@@ -1035,14 +1177,16 @@ class MainWindow(QMainWindow):
     def _refresh_retouch_panel(self) -> None:
         out = self._selected_output()
         if out is None:
-            self.retouch.set_info("Vyber výstup ve filmstripu.")
+            self.retouch.set_info(tr("Vyber výstup ve filmstripu."))
             return
         if out.context is None:
             self.retouch.set_info(
-                "Retuš zdrojovými snímky není pro tento výstup dostupná (mozaika z cv2.Stitcher "
-                "nebo výstup s měřítkem). Jako zdroj lze použít jiný výstup.")
+                tr("Retuš zdrojovými snímky není pro tento výstup dostupná (mozaika z "
+                   "cv2.Stitcher nebo z ní odvozený výstup). Jako zdroj lze použít jiný "
+                   "výstup."))
         else:
-            self.retouch.set_info("Zdrojové snímky se nabízejí podle dlaždice pod kurzorem."
+            self.retouch.set_info(tr("Zdrojové snímky se nabízejí podle dlaždice pod "
+                                     "kurzorem.")
                                   if out.tile is None else "")
             if out.tile is not None:
                 self.retouch.set_frames(out.context.frame_names(out.tile))
@@ -1059,11 +1203,13 @@ class MainWindow(QMainWindow):
             other = None
         if other is not None:
             if self.outputs[other] is out:
-                self.statusBar().showMessage("Zdrojový výstup musí být jiný než retušovaný.", 4000)
+                self.statusBar().showMessage(tr("Zdrojový výstup musí být jiný než "
+                                                "retušovaný."), 4000)
                 return None
             return SourceRef(image=self.outputs[other].image, output=self.outputs[other].label)
         if out.context is None:
-            self.statusBar().showMessage("Pro tento výstup použij jiný výstup jako zdroj.", 4000)
+            self.statusBar().showMessage(tr("Pro tento výstup použij jiný výstup jako zdroj."),
+                                         4000)
             return None
         tile = out.tile or out.context.tile_at(x, y)
         if tile is None:
@@ -1107,7 +1253,8 @@ class MainWindow(QMainWindow):
         if tile is not None and tile != self._hover_tile:
             self._hover_tile = tile
             self.retouch.set_frames(out.context.frame_names(tile))
-            self.statusBar().showMessage(f"Dlaždice pod kurzorem: {tile}")
+            self.statusBar().showMessage(tr("Dlaždice pod kurzorem: {0}",
+                                            tile))
 
     def _after_edit(self, out: OutputItem, rect: tuple[int, int, int, int]) -> None:
         out.saved = False
@@ -1133,11 +1280,11 @@ class MainWindow(QMainWindow):
     def save_selected(self, ext: str, bits: int) -> None:
         out = self._selected_output()
         if out is None:
-            QMessageBox.information(self, "MicroStack", "Vyber výstup ve filmstripu.")
+            safe.information(self, "MicroStack", tr("Vyber výstup ve filmstripu."))
             return
         default = expand_template(self.settings.filename_template,
                                   {"PARAMS": out.label, "NAME": out.label}) + ext
-        path, _ = QFileDialog.getSaveFileName(self, "Uložit", default)
+        path, _ = QFileDialog.getSaveFileName(self, tr("Uložit"), default)
         if path:
             self._save(out, self._with_save_suffix(path, ext), bits)
 
@@ -1151,7 +1298,7 @@ class MainWindow(QMainWindow):
     def save_all(self, ext: str, bits: int) -> None:
         if not self.outputs:
             return
-        folder = QFileDialog.getExistingDirectory(self, "Složka pro uložení")
+        folder = QFileDialog.getExistingDirectory(self, tr("Složka pro uložení"))
         if not folder:
             return
         targets = []
@@ -1161,10 +1308,12 @@ class MainWindow(QMainWindow):
             targets.append((out, Path(folder) / f"{i:02d}_{name}{ext}"))
         existing = [p.name for _, p in targets if p.exists()]
         if existing:
-            answer = QMessageBox.question(
+            answer = safe.question(
                 self, "MicroStack",
-                f"V této složce už existuje {len(existing)} souborů se stejným názvem "
-                f"(např. {existing[0]}). Přepsat je?",
+                tr("V této složce už existuje {0} souborů se stejným názvem (např. {1}). "
+                   "Přepsat je?",
+                   len(existing),
+                   existing[0]),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
@@ -1176,23 +1325,25 @@ class MainWindow(QMainWindow):
         try:
             save_image(path, out.image, bits, self.settings.jpeg_quality, self.settings.dpi)
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "MicroStack", f"Uložení selhalo: {exc}")
+            safe.warning(self, "MicroStack", tr("Uložení selhalo: {0}",
+                                                exc))
             return
         out.saved = True
-        self.statusBar().showMessage(f"Uloženo: {path}", 5000)
+        self.statusBar().showMessage(tr("Uloženo: {0}",
+                                        path), 5000)
 
     # ---------- projekt ----------
     def save_project(self) -> None:
         if not self.groups:
-            QMessageBox.information(self, "MicroStack", "Není co ukládat – otevři snímky.")
+            safe.information(self, "MicroStack", tr("Není co ukládat – otevři snímky."))
             return
         try:
             cfg, grid = self.rendering.config()
         except ValueError as exc:
-            QMessageBox.warning(self, "MicroStack", str(exc))
+            safe.warning(self, "MicroStack", str(exc))
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Uložit projekt", "projekt.mstack",
-                                              "MicroStack projekt (*.mstack)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("Uložit projekt"), tr("projekt.mstack"),
+                                              tr("MicroStack projekt (*.mstack)"))
         if not path:
             return
         run = self.last_run or {}
@@ -1209,8 +1360,9 @@ class MainWindow(QMainWindow):
         project = project_from_state(
             self.groups, self._enabled_map(), self.settings.apply_to(cfg), grid,
             run.get("groups"), run.get("result"),
-            self.textscale.um.value() if profile else None, profile,
-            retouches=retouches, tile_offsets=self.tile_offsets)
+            self.textscale.current_um(), profile,
+            retouches=retouches, tile_offsets=self.tile_offsets,
+            previous_warps=self._loaded_warps)
         masks = {}
         for i, out in enumerate(self.outputs, 1):
             if out.session is not None and out.session.mask is not None \
@@ -1219,16 +1371,18 @@ class MainWindow(QMainWindow):
         try:
             save_project_file(project, Path(path).with_suffix(".mstack"), masks)
         except (OSError, ProjectError) as exc:
-            QMessageBox.warning(self, "MicroStack", f"Projekt se nepodařilo uložit: {exc}")
+            safe.warning(self, "MicroStack", tr("Projekt se nepodařilo uložit: {0}",
+                                                exc))
             return
-        self.statusBar().showMessage(f"Projekt uložen: {path}", 5000)
+        self.statusBar().showMessage(tr("Projekt uložen: {0}",
+                                        path), 5000)
 
     def _open_project_path(self, path: Path) -> None:
         self._load_project_from(str(path))
 
     def load_project(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Načíst projekt", "",
-                                              "MicroStack projekt (*.mstack)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("Načíst projekt"), "",
+                                              tr("MicroStack projekt (*.mstack)"))
         if path:
             self._load_project_from(path)
 
@@ -1237,10 +1391,13 @@ class MainWindow(QMainWindow):
             project, masks = load_project_file(path)
             cfg, grid = config_from_project(project)
         except ProjectError as exc:
-            QMessageBox.warning(self, "MicroStack", f"Projekt nelze načíst: {exc}")
+            safe.warning(self, "MicroStack", tr("Projekt nelze načíst: {0}",
+                                                exc))
             return
         self.stop_live()
         self.groups = {t.name: [Path(f.path) for f in t.frames] for t in project.tiles}
+        self._loaded_warps = {f.path: f.warp for t in project.tiles for f in t.frames
+                              if f.warp is not None}
         self._pending_retouches = {r.output: r.strokes for r in project.retouches if r.strokes}
         self.tile_offsets = {int(k): (float(v[0]), float(v[1]))
                              for k, v in (project.tile_offsets or {}).items()}
@@ -1250,31 +1407,48 @@ class MainWindow(QMainWindow):
         notes = []
         missing = missing_files(project)
         if missing:
-            notes.append(f"Chybí {len(missing)} souborů (např. {Path(missing[0]).name}).")
+            notes.append(tr("Chybí {0} souborů (např. {1}).",
+                            len(missing),
+                            Path(missing[0]).name))
         if self._pending_retouches:
             count = sum(len(s) for s in self._pending_retouches.values())
             names = ", ".join(sorted(self._pending_retouches))
-            notes.append(f"Projekt obsahuje {count} tahů retuše. Přehrají se, jakmile "
-                         f"vyrenderuješ výstup se stejným názvem ({names}).")
+            notes.append(tr("Projekt obsahuje {0} tahů retuše. Přehrají se, jakmile "
+                            "vyrenderuješ výstup se stejným názvem ({1}).",
+                            count,
+                            names))
         elif masks:
-            notes.append(f"Projekt obsahuje {len(masks)} masek retuší bez záznamu tahů; "
-                         "starší soubor nelze přehrát.")
+            notes.append(tr("Projekt obsahuje {0} masek retuší bez záznamu tahů; starší "
+                            "soubor nelze přehrát.",
+                            len(masks)))
         if self.tile_offsets:
-            notes.append(f"Obnoveno {len(self.tile_offsets)} ručních posunů dlaždic.")
+            notes.append(tr("Obnoveno {0} ručních posunů dlaždic.",
+                            len(self.tile_offsets)))
         if notes:
-            QMessageBox.information(self, "MicroStack", "\n".join(notes))
-        self.statusBar().showMessage(f"Projekt načten: {path}. Spusť Render pro výpočet.", 8000)
+            safe.information(self, "MicroStack", "\n".join(notes))
+        self.statusBar().showMessage(tr("Projekt načten: {0}. Spusť Render pro výpočet.",
+                                        path), 8000)
 
     # ---------- obnova retuší z projektu ----------
     def _restore_retouch(self, out: OutputItem) -> None:
         """Přehraje uložené tahy retuše na čerstvě vyrenderovaný výstup stejného názvu."""
-        strokes = self._pending_retouches.pop(out.label, None)
+        # název se suffixem „posun dlaždic“ mohl vzniknout v jiném jazyce
+        names = [out.label]
+        for suffix in variants("{0} (posun dlaždic)"):
+            for other in variants("{0} (posun dlaždic)"):
+                tail = other.format("")
+                if out.label.endswith(tail):
+                    names.append(suffix.format(out.label[:-len(tail)]))
+        key = next((n for n in names if n in self._pending_retouches), None)
+        strokes = self._pending_retouches.pop(key, None) if key else None
         if not strokes:
             return
         try:
             session = self._session(out)
         except ValueError as exc:
-            self.statusBar().showMessage(f"Retuš výstupu {out.label!r} nelze obnovit: {exc}", 8000)
+            self.statusBar().showMessage(tr("Retuš výstupu {0!r} nelze obnovit: {1}",
+                                            out.label,
+                                            exc), 8000)
             return
 
         def resolve(label: str):
@@ -1284,9 +1458,12 @@ class MainWindow(QMainWindow):
             return None
 
         applied, skipped, _ = replay_strokes(session, strokes, resolve)
-        text = f"Retuš {out.label!r}: přehráno {applied} tahů"
+        text = tr("Retuš {0!r}: přehráno {1} tahů",
+                  out.label,
+                  applied)
         if skipped:
-            text += f", přeskočeno {skipped} (chybí zdroj nebo jiná velikost)"
+            text += tr(", přeskočeno {0} (chybí zdroj nebo jiná velikost)",
+                       skipped)
         self.statusBar().showMessage(text, 8000)
 
     # ---------- tón (histogram, levels) ----------
@@ -1313,17 +1490,18 @@ class MainWindow(QMainWindow):
     def _refresh_ext_panels(self) -> None:
         out = self._selected_output()
         if out is None or out.mosaic is None:
-            self.tiles_panel.set_info("Vyber výstup, který je mozaika sešitá mřížkou "
-                                      "(Rendering: Skládání dlaždic).")
+            self.tiles_panel.set_info(tr("Vyber výstup, který je mozaika sešitá mřížkou "
+                                         "(Rendering: Skládání dlaždic)."))
         else:
             self.tiles_panel.set_info(
-                f"Mozaika z {len(out.mosaic.tiles)} dlaždic. Zapni režim, klikni na dlaždici "
-                "a posuň ji šipkami. „Použít“ uloží výsledek jako nový výstup (retuš původního "
-                "výstupu se do něj nepřenáší).")
+                tr("Mozaika z {0} dlaždic. Zapni režim, klikni na dlaždici a posuň ji "
+                   "šipkami. „Použít“ uloží výsledek jako nový výstup (retuš původního "
+                   "výstupu se do něj nepřenáší).",
+                   len(out.mosaic.tiles)))
         self.tiles_panel.set_selection(None)
         self.depth_panel.set_info("" if out is not None and out.depth is not None else
-                                  "Tento výstup nemá hloubkovou mapu (použij metodu B "
-                                  "a výstup jedné dlaždice).")
+                                  tr("Tento výstup nemá hloubkovou mapu (použij metodu B a "
+                                     "výstup jedné dlaždice)."))
         self.depth_panel.show_profile(None, "")
 
     def _picked(self, x: float, y: float) -> None:
@@ -1355,10 +1533,9 @@ class MainWindow(QMainWindow):
         self._measure.append(point)
         if len(self._measure) < 2:
             self.right_view.clear_overlay()
-            self.statusBar().showMessage("Klikni na druhý bod profilu.", 4000)
+            self.statusBar().showMessage(tr("Klikni na druhý bod profilu."), 4000)
             return
-        profile_name = self.textscale.current_profile()
-        um = self.textscale.um.value() if profile_name else None
+        um = self.textscale.current_um()
         try:
             prof = line_profile(out.depth, self._measure[0], self._measure[1], out.n_frames,
                                 self.depth_panel.z_step_um(), um)
@@ -1367,12 +1544,15 @@ class MainWindow(QMainWindow):
             self._measure.clear()
             return
         self.right_view.set_overlay_line(self._measure[0], self._measure[1])
-        text = (f"Délka: {prof.distance[-1]:.1f} {prof.unit_xy}\n"
-                f"Relief (max – min): {prof.relief:.3g} {prof.unit_z}")
+        text = (tr("Délka: {0:.1f} {1}\nRelief (max – min): {2:.3g} {3}",
+                   prof.distance[-1],
+                   prof.unit_xy,
+                   prof.relief,
+                   prof.unit_z))
         if prof.unit_z == "rel.":
-            text += "\nKrok Z neznámý – výška je relativní (0–1)."
+            text += tr("\nKrok Z neznámý – výška je relativní (0–1).")
         if prof.unit_xy == "px":
-            text += "\nBez kalibrace – vzdálenost v pixelech."
+            text += tr("\nBez kalibrace – vzdálenost v pixelech.")
         self.depth_panel.show_profile(prof, text)
 
     # ----- ruční posun dlaždic -----
@@ -1398,7 +1578,7 @@ class MainWindow(QMainWindow):
 
     def _nudge(self, dx: int, dy: int) -> None:
         if self._nudge_tile is None:
-            self.statusBar().showMessage("Nejdřív klikni na dlaždici v mozaice.", 4000)
+            self.statusBar().showMessage(tr("Nejdřív klikni na dlaždici v mozaice."), 4000)
             return
         ox, oy = self.tile_offsets.get(self._nudge_tile, (0.0, 0.0))
         self.tile_offsets[self._nudge_tile] = (ox + dx, oy + dy)
@@ -1417,6 +1597,19 @@ class MainWindow(QMainWindow):
         if self._nudge_tile is not None:
             self.tiles_panel.set_selection(f"#{self._nudge_tile + 1}")
         self._nudge_timer.start()
+
+    def _restore_nudge_preview(self) -> None:
+        """Po návratu k mozaice znovu ukáže posuny, které jsou v panelu Dlaždice nenulové."""
+        out = self._selected_output()
+        if out is None or out.mosaic is None:
+            return
+        info = out.mosaic
+        try:
+            positions = apply_offsets(info.positions, self.tile_offsets)
+        except ValueError:                  # posuny patří k jiné mřížce
+            return
+        if not np.array_equal(np.rint(positions - positions.min(axis=0)), info.int_positions):
+            self._nudge_timer.start()
 
     def _recompose_nudge(self) -> None:
         out = self._selected_output()
@@ -1438,8 +1631,8 @@ class MainWindow(QMainWindow):
         def done(res) -> None:
             self._nudge_worker = None
             mosaic, pos = res
-            self._nudge_image, self._nudge_layout = mosaic, pos
-            if self._selected_output() is out:
+            if self._selected_output() is out:       # jinak by se použil na cizí výstup
+                self._nudge_image, self._nudge_layout = mosaic, pos
                 self.right_view.set_pyramid(ImagePyramid(mosaic, tone=self.tone), keep_view=True)
                 if self._nudge_tile is not None:
                     h, w = info.tiles[0].shape[:2]
@@ -1451,7 +1644,8 @@ class MainWindow(QMainWindow):
 
         def failed(message: str) -> None:
             self._nudge_worker = None
-            self.statusBar().showMessage(f"Přeskládání selhalo: {message}", 8000)
+            self.statusBar().showMessage(tr("Přeskládání selhalo: {0}",
+                                            message), 8000)
 
         worker.signals.finished.connect(done)
         worker.signals.failed.connect(failed)
@@ -1461,22 +1655,22 @@ class MainWindow(QMainWindow):
     def _nudge_apply(self) -> None:
         out = self._selected_output()
         if out is None or out.mosaic is None or self._nudge_image is None:
-            self.statusBar().showMessage("Žádná změna k uložení.", 4000)
+            self.statusBar().showMessage(tr("Žádná změna k uložení."), 4000)
             return
         info = out.mosaic
         moved = MosaicInfo(info.tiles, info.positions, self._nudge_layout, info.bits, info.blend)
         image = self._nudge_image
-        self._add_output(f"{out.label} (posun dlaždic)", image, out.bits, mosaic=moved)
+        self._add_output(tr("{0} (posun dlaždic)", out.label), image, out.bits, mosaic=moved)
 
     # ---------- sledování složky (live capture) ----------
     def start_live(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Složka, do které kamera ukládá snímky")
+        folder = QFileDialog.getExistingDirectory(self, tr("Složka, do které kamera ukládá snímky"))
         if not folder:
             return
         try:
             monitor = FolderMonitor(folder)
         except ValueError as exc:
-            QMessageBox.warning(self, "MicroStack", str(exc))
+            safe.warning(self, "MicroStack", str(exc))
             return
         self.stop_live()
         self.monitor, self.live = monitor, LiveCapture()
@@ -1487,8 +1681,10 @@ class MainWindow(QMainWindow):
         self._watcher.addPath(str(monitor.folder))
         self._live_timer.start()
         self.statusBar().showMessage(
-            f"Sleduji {monitor.folder}: nové snímky půjdou do {self.live.current}. "
-            "F8 = další dlaždice, F9 = náhled hned.", 10000)
+            tr("Sleduji {0}: nové snímky půjdou do {1}. F8 = další dlaždice, F9 = náhled "
+               "hned.",
+               monitor.folder,
+               self.live.current), 10000)
 
     def stop_live(self) -> None:
         if self.monitor is None:
@@ -1498,22 +1694,23 @@ class MainWindow(QMainWindow):
         if watched:
             self._watcher.removePaths(watched)
         self.monitor, self.live = None, None
-        self.statusBar().showMessage("Sledování složky ukončeno.", 5000)
+        self.statusBar().showMessage(tr("Sledování složky ukončeno."), 5000)
 
     def live_next_tile(self) -> None:
         if self.live is None:
-            self.statusBar().showMessage("Sledování složky není zapnuté.", 4000)
+            self.statusBar().showMessage(tr("Sledování složky není zapnuté."), 4000)
             return
         name = self.live.new_tile()
         self.groups = self.live.groups
         self._fill_tree(self._enabled_map())
-        self.statusBar().showMessage(f"Další snímky půjdou do {name}.", 5000)
+        self.statusBar().showMessage(tr("Další snímky půjdou do {0}.",
+                                        name), 5000)
 
     def live_preview_now(self) -> None:
         if self.live is None:
-            self.statusBar().showMessage("Sledování složky není zapnuté.", 4000)
+            self.statusBar().showMessage(tr("Sledování složky není zapnuté."), 4000)
         elif self.worker is not None:
-            self.statusBar().showMessage("Výpočet ještě běží.", 4000)
+            self.statusBar().showMessage(tr("Výpočet ještě běží."), 4000)
         else:
             self._live_render()
 
@@ -1525,7 +1722,9 @@ class MainWindow(QMainWindow):
             self.live.add(new)
             self.groups = self.live.groups
             self._fill_tree(self._enabled_map())
-            self.statusBar().showMessage(f"Live: +{len(new)} snímků do {self.live.current}", 4000)
+            self.statusBar().showMessage(tr("Live: +{0} snímků do {1}",
+                                            len(new),
+                                            self.live.current), 4000)
         if self.worker is None and self.live.preview_due():
             self._live_render()
 
@@ -1533,7 +1732,8 @@ class MainWindow(QMainWindow):
         """Rychlý náhled aktuální dlaždice (poloviční rozlišení, bez mřížky)."""
         groups = self.live.current_group() if self.live is not None else {}
         if not groups:
-            self.statusBar().showMessage("Aktuální dlaždice je prázdná – nejdřív přidej snímky.",
+            self.statusBar().showMessage(tr("Aktuální dlaždice je prázdná – nejdřív přidej "
+                                            "snímky."),
                                          5000)
             return
         if self.worker is not None:
@@ -1553,20 +1753,26 @@ class MainWindow(QMainWindow):
         dialog = PreferencesDialog(self.settings, self.store, self)
         if not dialog.exec():
             return
+        language_changed = dialog.settings.language != self.settings.language
         self.settings, self.store = dialog.settings, dialog.store
         try:
             self.settings.save(self.settings_path)
             self.store.save(self.calibration_path)
         except OSError as exc:
-            QMessageBox.warning(self, "MicroStack", f"Předvolby se nepodařilo uložit: {exc}")
+            safe.warning(self, "MicroStack", tr("Předvolby se nepodařilo uložit: {0}",
+                                                exc))
         self._apply_settings()
         self.textscale.reload_profiles(self.store)
+        if language_changed:
+            # hláška dvojjazyčně: nový jazyk se použije až po restartu
+            text = "Jazyk se změní po restartu programu."
+            safe.information(self, "MicroStack", "\n".join(variants(text)))
 
     def open_batch(self) -> None:
         try:
             cfg, grid = self.rendering.config()
         except ValueError as exc:
-            QMessageBox.warning(self, "MicroStack", str(exc))
+            safe.warning(self, "MicroStack", str(exc))
             return
         BatchDialog(self.settings.apply_to(cfg), grid, self).exec()
 
@@ -1576,10 +1782,10 @@ class MainWindow(QMainWindow):
         widgetům. Výpočet se zruší a okno se zavře, až skončí."""
         unsaved = [o for o in self.outputs if not o.saved]
         if unsaved and self.worker is None:
-            answer = QMessageBox.question(
+            answer = safe.question(
                 self, "MicroStack",
-                f"Neuložených výstupů: {len(unsaved)}. Při zavření o ně přijdeš. "
-                "Zavřít přesto?",
+                tr("Neuložených výstupů: {0}. Při zavření o ně přijdeš. Zavřít přesto?",
+                   len(unsaved)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
@@ -1589,11 +1795,11 @@ class MainWindow(QMainWindow):
         self.stop_live()
         if self.worker is not None:
             self.worker.cancel.cancel()
-            QMessageBox.information(
-                self, "MicroStack",
-                "Probíhá výpočet; úloha byla zrušena. Po jejím ukončení okno zavři.")
+            self._close_after_cancel = True
+            self.statusBar().showMessage(tr("Ruším výpočet, okno se potom zavře…"))
             event.ignore()
             return
+        self.thumbs.shutdown()
         super().closeEvent(event)
 
     # ---------- zobrazení ----------
@@ -1613,6 +1819,27 @@ class MainWindow(QMainWindow):
     def _toggle_views(self) -> None:
         self._set_view_mode(self._pair_mode if self.two_views.isChecked() else "single")
 
+    def _equalize_views(self) -> None:
+        """Zdrojový a výsledný pohled dostanou stejnou velikost (dokud je uživatel neposune)."""
+        sizes = self.views.sizes()
+        total = sum(sizes)
+        if total > 0 and len(set(sizes)) > 1:
+            self.views.setSizes([total // 2, total - total // 2])
+
+    def _reset_views(self) -> None:
+        self._views_equal = True
+        self._equalize_views()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 – název dán Qt
+        super().resizeEvent(event)
+        if self._views_equal:
+            QTimer.singleShot(0, self._equalize_views)
+
+    def showEvent(self, event) -> None:  # noqa: N802 – název dán Qt
+        super().showEvent(event)
+        if self._views_equal:
+            QTimer.singleShot(0, self._equalize_views)
+
     def _set_view_mode(self, mode: str) -> None:
         """Rozložení: side = vedle sebe, stack = pod sebou, single = jen výsledek."""
         if mode in ("side", "stack"):
@@ -1620,6 +1847,7 @@ class MainWindow(QMainWindow):
             self.views.setOrientation(Qt.Orientation.Horizontal if mode == "side"
                                       else Qt.Orientation.Vertical)
         self.pane_source.setVisible(mode != "single")
+        self._reset_views()
         for widget, checked in ((self.two_views, mode != "single"),
                                 (self.act_side, mode == "side"),
                                 (self.act_stack, mode == "stack"),

@@ -1,6 +1,42 @@
 MicroStack - přehled verzí
 ==========================
 
+0.4.3  Jazyk: čeština nebo angličtina (Předvolby → Obecné, platí po restartu; CLI --lang),
+       anglická dokumentace. Tlačítka Qt jsou v češtině česky.
+       Zarovnání: po selhání (např. černý snímek) se další snímky zarovnávají k poslednímu
+       úspěšnému. Metoda B nepřimíchává zrcadlené okraje. Černá dlaždice už neztmaví mozaiku.
+       Odhad paměti mozaiky počítá s pracovními poli. Řazení velkých sérií je řádově rychlejší.
+       Rozměr JPEG/BMP se kontroluje z hlavičky. Neúspěšný tah retuše se vrátí zpět.
+       GUI: ručně zadané měřítko se ukládá; výstup s měřítkem jde retušovat; posuny dlaždic se
+       po návratu k mozaice znovu zobrazí; zavření během výpočtu nevyžaduje druhý pokus;
+       černý a bílý bod se nepřekříží a „Obnovit“ vrací i táhla; tabulka dávky je jen ke čtení.
+       CLI: kontrola --gap, výpis zjištěné mřížky; microstack-gui --help.
+       Spouštěče: MICROSTACK_PYTHON s mezerami v cestě, výběr verze Pythonu a cesta k logu.
+0.4.2  Bezpečnost: texty z nedůvěryhodných zdrojů (názvy dlaždic z cizího .mstack projektu,
+       chybová hlášení) se zobrazují jako čistý text. Dřív je Qt vykreslilo jako HTML, takže
+       šel vložit cizí obrázek z libovolné cesty a klikatelné odkazy. Všechna hlášení jdou
+       přes gui/safe.py, popisky jsou PlainText, tooltipy escapované.
+       Výkon: odškrtnutí dlaždice už není kvadratické (2000 snímků: 6,5 s → 0,06 s), popisky
+       se přepočítají jednou po dávce změn.
+       Chyby: po zrušeném nebo neúspěšném renderu se už neresetuje zoom a posun výsledku;
+       při zavření okna se zastaví načítání miniatur (vlákna se ukončí, výsledky se zahodí).
+       Paměť: nejmenší bezpečné limity – největší snímek je 400 Mpx (dřív 1 Gpx = až 12 GB
+       jako float32), před načtením snímku a před sestavením mozaiky se z hlavičky odhadne
+       potřebná paměť a při nedostatku se ohlásí srozumitelná chyba místo pádu; miniatury se
+       zmenšují už při načtení (bez float32 kopie) a nad 150 Mpx se nenačítají.
+0.4.1  Licence: přidán soubor LICENSE (MIT) a THIRD_PARTY_NOTICES.txt (licence použitých knihoven),
+       licence je uvedena i v pyproject.toml. Kód beze změny.
+       Indikace výpočtu: po stisknutí Vyrenderovat se tlačítko zablokuje a ukazuje „Renderuji…
+       18 %“, přes výsledek se zobrazí nápis s fází a procenty, ve stavovém řádku je ukazatel
+       průběhu a tlačítko Zrušit výpočet, v záhlaví okna procenta; opakované spuštění je
+       zablokované (a ohlásí, že výpočet běží). Chyba: ukazatel a Storno se dřív neukázaly,
+       protože showMessage() dočasné prvky stavového řádku skrývalo.
+       Tlačítka Obnovit výchozí a Vyrenderovat jsou v pevné patičce pod panely, takže jsou
+       vidět na každé záložce i při posunu panelu. Zdrojový a výsledný pohled mají výchozí
+       stejnou velikost (volba Zobrazení → Okna stejně velká je vrátí po ručním posunu).
+       Pokročilé nastavení skládání je ve sbalovacích rámečcích „Příprava snímků“ a
+       „Skládání dlaždic“, jejichž záhlaví ukazuje stav. Seznam snímků je bez kořenového uzlu
+       „Projekt“ (dlaždice jsou nahoře), má opravené podbarvení vybrané řádky a víc místa.
 0.4.0  Přetažení souborů: snímky, složky (podsložky = dlaždice) i projekt .mstack lze přetáhnout
        z Průzkumníka přímo do okna; přidávají se do seznamu, duplicity se přeskočí.
        Označená okna: nad pohledy jsou barevné štítky ZDROJ – původní snímek (název, pořadí,

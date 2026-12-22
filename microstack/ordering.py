@@ -42,11 +42,19 @@ def _two_opt(path: list[int], dist: np.ndarray) -> list[int]:
     return path
 
 
+_ALL_STARTS_UP_TO = 40
+
+
 def shortest_path_order(dist: np.ndarray) -> list[int]:
-    """Nejkratší otevřená cesta přes všechny body (nejbližší soused z každého startu + 2-opt)."""
+    """Nejkratší otevřená cesta přes všechny body (nejbližší soused z několika startů + 2-opt)."""
     n = len(dist)
     best, best_len = list(range(n)), np.inf
-    for start in range(n):
+    if n <= _ALL_STARTS_UP_TO:
+        starts = list(range(n))
+    else:                   # všechny starty by daly O(n^4): 200 snímků = desítky sekund
+        far = np.unravel_index(int(np.argmax(dist)), dist.shape)
+        starts = sorted({0, n - 1, int(far[0]), int(far[1]), n // 4, n // 2, 3 * n // 4})
+    for start in starts:
         path, left = [start], set(range(n)) - {start}
         while left:
             nxt = min(left, key=lambda j: dist[path[-1], j])

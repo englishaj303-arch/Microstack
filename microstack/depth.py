@@ -11,6 +11,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from .i18n import tr
+
 
 @dataclass
 class Profile:
@@ -22,6 +24,8 @@ class Profile:
     @property
     def relief(self) -> float:
         """Rozdíl nejvyššího a nejnižšího bodu profilu."""
+        if self.height.size == 0:
+            return 0.0
         return float(self.height.max() - self.height.min())
 
 
@@ -30,9 +34,9 @@ def z_range_um(n_frames: int, z_step_um: float | None) -> float | None:
     if z_step_um is None:
         return None
     if not (math.isfinite(z_step_um) and z_step_um > 0):
-        raise ValueError("Krok ostření musí být kladné číslo.")
+        raise ValueError(tr("Krok ostření musí být kladné číslo."))
     if n_frames < 2:
-        raise ValueError("Pro výšku jsou potřeba alespoň 2 snímky.")
+        raise ValueError(tr("Pro výšku jsou potřeba alespoň 2 snímky."))
     return (n_frames - 1) * z_step_um
 
 
@@ -47,17 +51,17 @@ def line_profile(depth: np.ndarray, p0: tuple[float, float], p1: tuple[float, fl
                  um_per_px: float | None = None, samples: int | None = None) -> Profile:
     """Výškový profil mezi body p0 a p1 (x, y v pixelech depth mapy; bilineární vzorkování)."""
     if depth.ndim != 2:
-        raise ValueError("Depth mapa musí být 2D pole.")
+        raise ValueError(tr("Depth mapa musí být 2D pole."))
     h, w = depth.shape
     pts = np.asarray([p0, p1], dtype=np.float64)
     if not np.all(np.isfinite(pts)):
-        raise ValueError("Souřadnice úsečky musí být konečná čísla.")
+        raise ValueError(tr("Souřadnice úsečky musí být konečná čísla."))
     if np.any(pts[:, 0] < 0) or np.any(pts[:, 0] > w - 1) or np.any(pts[:, 1] < 0) \
             or np.any(pts[:, 1] > h - 1):
-        raise ValueError("Úsečka leží mimo obraz.")
+        raise ValueError(tr("Úsečka leží mimo obraz."))
     length = float(math.hypot(p1[0] - p0[0], p1[1] - p0[1]))
     if length < 1.0:
-        raise ValueError("Úsečka je příliš krátká.")
+        raise ValueError(tr("Úsečka je příliš krátká."))
     count = samples or max(2, int(math.ceil(length)) + 1)
     xs = np.linspace(p0[0], p1[0], count).astype(np.float32)
     ys = np.linspace(p0[1], p1[1], count).astype(np.float32)
@@ -66,7 +70,7 @@ def line_profile(depth: np.ndarray, p0: tuple[float, float], p1: tuple[float, fl
     unit_xy = "px"
     if um_per_px is not None:
         if not (math.isfinite(um_per_px) and um_per_px > 0):
-            raise ValueError("um_per_px musí být kladné číslo.")
+            raise ValueError(tr("um_per_px musí být kladné číslo."))
         dist, unit_xy = dist * um_per_px, "µm"
     rng = z_range_um(n_frames, z_step_um) if z_step_um is not None else None
     height = vals * rng if rng is not None else vals
@@ -77,9 +81,11 @@ def hillshade(depth: np.ndarray, azimuth: float = 315.0, altitude: float = 45.0,
               z_scale: float = 1.0, smooth: float = 1.0) -> np.ndarray:
     """Stínovaný reliéf jako uint8 (0..255). `z_scale` zvýrazňuje výšku vůči rozměrům v px."""
     if depth.ndim != 2:
-        raise ValueError("Depth mapa musí být 2D pole.")
+        raise ValueError(tr("Depth mapa musí být 2D pole."))
     if not 0.0 <= altitude <= 90.0:
-        raise ValueError("Výška světla musí být v rozsahu 0–90°.")
+        raise ValueError(tr("Výška světla musí být v rozsahu 0–90°."))
+    if not all(math.isfinite(v) for v in (azimuth, z_scale, smooth)) or smooth < 0:
+        raise ValueError(tr("Azimut a zvýraznění musí být konečná čísla, vyhlazení nezáporné."))
     z = depth.astype(np.float32)
     if smooth > 0:
         z = cv2.GaussianBlur(z, (0, 0), smooth)

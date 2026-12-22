@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from .atomic import atomic_target
+from .i18n import tr
 
 
 class CalibrationError(ValueError):
@@ -23,10 +24,10 @@ class Profile:
 
     def __post_init__(self):
         if not self.name or len(self.name) > 64:
-            raise CalibrationError("Název profilu musí mít 1–64 znaků.")
+            raise CalibrationError(tr("Název profilu musí mít 1–64 znaků."))
         if not (isinstance(self.um_per_px, (int, float)) and math.isfinite(self.um_per_px)
                 and self.um_per_px > 0):
-            raise CalibrationError("um_per_px musí být kladné konečné číslo.")
+            raise CalibrationError(tr("um_per_px musí být kladné konečné číslo."))
 
 
 class CalibrationStore:
@@ -45,7 +46,8 @@ class CalibrationStore:
         try:
             return self.profiles[name]
         except KeyError:
-            raise CalibrationError(f"Profil {name!r} neexistuje.") from None
+            raise CalibrationError(tr("Profil {0!r} neexistuje.",
+                                      name)) from None
 
     @classmethod
     def load(cls, path: str | Path) -> CalibrationStore:
@@ -53,13 +55,14 @@ class CalibrationStore:
         if not path.exists():
             return cls()
         if path.stat().st_size > 1_000_000:
-            raise CalibrationError("Soubor kalibrací je neobvykle velký.")
+            raise CalibrationError(tr("Soubor kalibrací je neobvykle velký."))
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             return cls([Profile(str(p["name"]), float(p["um_per_px"]))
                         for p in data["profiles"]])
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise CalibrationError(f"Neplatný soubor kalibrací: {exc}") from exc
+            raise CalibrationError(tr("Neplatný soubor kalibrací: {0}",
+                                      exc)) from exc
 
     def save(self, path: str | Path) -> None:
         path = Path(path)
@@ -75,14 +78,14 @@ def um_per_px_from_points(p1: tuple[float, float], p2: tuple[float, float],
     """Kalibrace dvěma body naklikanými na kalibračním sklíčku."""
     px = math.dist(p1, p2)
     if px <= 0 or distance_um <= 0:
-        raise CalibrationError("Body musí být různé a vzdálenost kladná.")
+        raise CalibrationError(tr("Body musí být různé a vzdálenost kladná."))
     return distance_um / px
 
 
 def effective_um_per_px(um_per_px: float, scale: float = 1.0) -> float:
     """Při zmenšení obrazu (scale < 1) připadá na pixel větší fyzická vzdálenost."""
     if not 0 < scale <= 1:
-        raise CalibrationError("scale musí být v intervalu (0, 1].")
+        raise CalibrationError(tr("scale musí být v intervalu (0, 1]."))
     return um_per_px / scale
 
 
@@ -94,7 +97,7 @@ def nice_length_um(width_px: int, um_per_px: float, max_fraction: float = 0.2) -
     """Největší 'hezká' délka (1, 2, 5 × 10^k µm) nepřesahující max_fraction šířky obrazu."""
     limit = width_px * um_per_px * max_fraction
     if limit <= 0:
-        raise CalibrationError("Neplatná šířka nebo měřítko.")
+        raise CalibrationError(tr("Neplatná šířka nebo měřítko."))
     exp = math.floor(math.log10(limit))
     for mant in (5, 2, 1):
         value = mant * 10.0 ** exp

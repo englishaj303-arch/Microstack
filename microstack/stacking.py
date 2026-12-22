@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from .files import check_frames
+from .i18n import tr
 from .stream import ListSource
 from .tasks import check, report
 
@@ -42,7 +43,7 @@ def method_a(src, radius: float = 8, smoothing: float = 4, power: float = 2.0,
         check(cancel)
         f, m = src.get(i)
         smax = np.maximum(smax, sharpness(f, radius) * m)
-        report(progress, i + 1, 2 * n, "ostrost")
+        report(progress, i + 1, 2 * n, tr("ostrost"))
     out = np.zeros((h, w, 3), np.float32)
     den = np.zeros((h, w), np.float32)
     best = np.full((h, w), -1.0, np.float32)
@@ -60,7 +61,7 @@ def method_a(src, radius: float = 8, smoothing: float = 4, power: float = 2.0,
         upd = wi > best
         best = np.where(upd, wi, best)
         best_i = np.where(upd, i, best_i).astype(np.uint16)
-        report(progress, n + i + 1, 2 * n, "skládání")
+        report(progress, n + i + 1, 2 * n, tr("skládání"))
     out /= (den + 1e-12)[..., None]
     return StackResult(np.clip(out, 0, 1), None, best_i)
 
@@ -93,7 +94,7 @@ def method_b(src, radius: float = 4, smoothing: float = 8,
         upd = s > best_s
         idx = np.where(upd, i, idx)
         best_s = np.where(upd, s, best_s)
-        report(progress, i + 1, 2 * n, "ostrost")
+        report(progress, i + 1, 2 * n, tr("ostrost"))
     smax = np.maximum(best_s, 0)
     if n <= 256:
         idx = cv2.medianBlur(idx.astype(np.uint8), 9)
@@ -107,11 +108,18 @@ def method_b(src, radius: float = 4, smoothing: float = 8,
         num, den = _gauss(d * conf, smoothing), _gauss(conf, smoothing)
         d = np.where(den > 1e-3, num / np.maximum(den, 1e-3), (n - 1) / 2.0).astype(np.float32)
     out = np.zeros((h, w, 3), np.float32)
+    total = np.zeros((h, w), np.float32)
     for i in range(n):
         check(cancel)
-        f, _ = src.get(i)
-        out += f * np.clip(1.0 - np.abs(d - i), 0, 1)[..., None]
-        report(progress, n + i + 1, 2 * n, "skládání")
+        f, m = src.get(i)
+        tri = np.clip(1.0 - np.abs(d - i), 0, 1)
+        # neplatné (zrcadlené) okraje po zarovnání se nepřimíchávají; když jsou neplatné oba
+        # sousední snímky, převezme pixel nejbližší platný, a teprve pak cokoli (ne černá)
+        wgt = (m * (tri + 1e-6 / (1.0 + (d - i) ** 2)) + 1e-12 * tri).astype(np.float32)
+        out += f * wgt[..., None]
+        total += wgt
+        report(progress, n + i + 1, 2 * n, tr("skládání"))
+    out /= total[..., None]
     source_map = np.clip(np.rint(d), 0, n - 1).astype(np.uint16)
     return StackResult(np.clip(out, 0, 1), (d / max(n - 1, 1)).astype(np.float32), source_map)
 
@@ -123,7 +131,10 @@ def method_c(src, levels: int | None = None, energy_sigma: float = 2.0,
     if levels is None:
         levels = max(2, min(7, int(np.log2(min(h, w))) - 3))
     elif levels < 1 or 2 ** levels > min(h, w):
-        raise ValueError(f"levels musí být 1 až {int(np.log2(min(h, w)))} (obraz {h}×{w}).")
+        raise ValueError(tr("levels musí být 1 až {0} (obraz {1}×{2}).",
+                            int(np.log2(min(h, w))),
+                            h,
+                            w))
     best_c: list = [None] * levels
     best_e: list = [None] * levels
     best_i = np.zeros((h, w), np.uint16)
@@ -151,7 +162,7 @@ def method_c(src, levels: int | None = None, energy_sigma: float = 2.0,
         t = gp[levels] * mp[levels][..., None]
         top_sum = t if top_sum is None else top_sum + t
         top_w = mp[levels].copy() if top_w is None else top_w + mp[levels]
-        report(progress, i + 1, n, "pyramida")
+        report(progress, i + 1, n, tr("pyramida"))
     cur = top_sum / np.maximum(top_w, 1e-6)[..., None]
     for k in range(levels - 1, -1, -1):
         cur = cv2.pyrUp(cur, dstsize=(best_c[k].shape[1], best_c[k].shape[0])) + best_c[k]
@@ -163,13 +174,14 @@ METHODS = {"A": method_a, "B": method_b, "C": method_c}
 
 def validate_source(src, method: str) -> None:
     if src.n < 1:
-        raise ValueError("Prázdný stack – žádné snímky ke zpracování.")
+        raise ValueError(tr("Prázdný stack – žádné snímky ke zpracování."))
     if src.n > 65535:
-        raise ValueError("Maximální podporovaný počet snímků ve stacku je 65535.")
+        raise ValueError(tr("Maximální podporovaný počet snímků ve stacku je 65535."))
     if min(src.shape) < 32:
-        raise ValueError("Snímky jsou příliš malé (min. 32 px na kratší straně).")
+        raise ValueError(tr("Snímky jsou příliš malé (min. 32 px na kratší straně)."))
     if method.upper() not in METHODS:
-        raise ValueError(f"Neznámá metoda {method!r}; povoleno A, B, C.")
+        raise ValueError(tr("Neznámá metoda {0!r}; povoleno A, B, C.",
+                            method))
 
 
 def focus_stack_source(src, method: str = "C", cancel=None, progress=None,
@@ -183,5 +195,5 @@ def focus_stack(frames, masks=None, method: str = "C", cancel=None, progress=Non
     """Seznamová verze (snímky už jsou v paměti)."""
     check_frames(frames)
     if masks is not None and len(masks) != len(frames):
-        raise ValueError("Počet masek neodpovídá počtu snímků.")
+        raise ValueError(tr("Počet masek neodpovídá počtu snímků."))
     return focus_stack_source(ListSource(frames, masks), method, cancel, progress, **params)

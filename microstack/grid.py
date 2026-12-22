@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from .i18n import tr
+from .memory import require
 from .tasks import check, report, scaled
 
 _MAX_PHASE_SIDE = 1024      # pásy delší než toto se pro korelaci zmenší
@@ -20,6 +22,9 @@ MAX_CANVAS_PIXELS = 2_000_000_000
 MAX_GRID_SIDE = 100          # nejvíc řádků / sloupců mřížky
 MAX_TILES = 1000             # nejvíc dlaždic v jedné mozaice
 MAX_OFFSET_PX = 10_000       # největší povolený ruční posun dlaždice
+_MIN_EXPOSURE_MEAN = 0.005   # tmavší překryv se pro vyrovnání expozice nepoužije
+# pracovní paměť skládání na pixel pruhu (změřeno: softmax ~52 B, multiband ~83 B)
+_STRIP_BYTES = {"softmax": 60, "multiband": 90}
 
 
 @dataclass
@@ -36,27 +41,31 @@ class GridSpec:
         for name in ("rows", "cols"):
             value = getattr(self, name)
             if isinstance(value, bool) or int(value) != value:
-                raise ValueError(f"{name} musí být celé číslo.")
+                raise ValueError(tr("{0} musí být celé číslo.",
+                                    name))
             setattr(self, name, int(value))
         if self.rows < 1 or self.cols < 1:
-            raise ValueError("rows a cols musí být alespoň 1.")
+            raise ValueError(tr("rows a cols musí být alespoň 1."))
         if self.rows > MAX_GRID_SIDE or self.cols > MAX_GRID_SIDE \
                 or self.rows * self.cols > MAX_TILES:
-            raise ValueError(f"Mřížka je příliš velká (nejvíc {MAX_GRID_SIDE} řádků/sloupců "
-                             f"a {MAX_TILES} dlaždic).")
+            raise ValueError(tr("Mřížka je příliš velká (nejvíc {0} řádků/sloupců a {1} "
+                                "dlaždic).",
+                                MAX_GRID_SIDE,
+                                MAX_TILES))
         if self.cells is not None:
             if len(self.cells) > MAX_TILES:
-                raise ValueError(f"Příliš mnoho dlaždic (nejvíc {MAX_TILES}).")
+                raise ValueError(tr("Příliš mnoho dlaždic (nejvíc {0}).",
+                                    MAX_TILES))
             cells = tuple((int(r), int(c)) for r, c in self.cells)
             if len(set(cells)) != len(cells):
-                raise ValueError("Dvě dlaždice nemohou být ve stejné buňce mřížky.")
+                raise ValueError(tr("Dvě dlaždice nemohou být ve stejné buňce mřížky."))
             if any(not (0 <= r < self.rows and 0 <= c < self.cols) for r, c in cells):
-                raise ValueError("Buňka mimo rozsah mřížky.")
+                raise ValueError(tr("Buňka mimo rozsah mřížky."))
             self.cells = cells
         if not (0 <= self.overlap_rows < 0.9 and 0 <= self.overlap_cols < 0.9):
-            raise ValueError("Překryv musí být v intervalu <0, 0.9).")
+            raise ValueError(tr("Překryv musí být v intervalu <0, 0.9)."))
         if self.order not in ("raster", "snake"):
-            raise ValueError("order musí být 'raster' nebo 'snake'.")
+            raise ValueError(tr("order musí být 'raster' nebo 'snake'."))
 
     @property
     def count(self) -> int:
@@ -168,7 +177,10 @@ def _exposure_gains(tiles, pos: np.ndarray) -> np.ndarray:
             means = []
             for t in (a, b):
                 sub = tiles[t][y0 - pos[t][1]:y1 - pos[t][1]:4, x0 - pos[t][0]:x1 - pos[t][0]:4]
-                means.append(max(float(_gray(sub).mean()), 1e-4))
+                means.append(float(_gray(sub).mean()))
+            # (téměř) černý překryv o expozici nic neříká a zkreslil by jas celé mozaiky
+            if min(means) < _MIN_EXPOSURE_MEAN:
+                continue
             row = np.zeros(n)
             row[a], row[b] = -1.0, 1.0
             rows.append(row)
@@ -275,25 +287,33 @@ def compose_grid(tiles: list[np.ndarray], positions: np.ndarray, smoothing: floa
     dlaždice) určuje šířku přechodu na švu. Mimo překryvy je výsledek přesně původní pixel.
     """
     if out_dtype not in ("float32", "uint16"):
-        raise ValueError("out_dtype musí být 'float32' nebo 'uint16'.")
+        raise ValueError(tr("out_dtype musí být 'float32' nebo 'uint16'."))
     if blend not in BLEND_MODES:
-        raise ValueError(f"blend musí být jedno z {BLEND_MODES}.")
+        raise ValueError(tr("blend musí být jedno z {0}.",
+                            BLEND_MODES))
     tiles = _normalized(tiles)
     n = len(tiles)
     h, w = tiles[0].shape[:2]
     if not np.all(np.isfinite(positions)):
-        raise ValueError("Pozice dlaždic nejsou konečná čísla.")
+        raise ValueError(tr("Pozice dlaždic nejsou konečná čísla."))
     pos = np.rint(positions - positions.min(axis=0)).astype(int)
     width, height = int(pos[:, 0].max() + w), int(pos[:, 1].max() + h)
     if width * height > MAX_CANVAS_PIXELS:
-        raise ValueError(f"Mozaika by měla {width}×{height} px, což přesahuje limit.")
+        raise ValueError(tr("Mozaika by měla {0}×{1} px, což přesahuje limit.",
+                            width,
+                            height))
     gains = _exposure_gains(tiles, pos) if exposure and 1 < n <= 100 else np.ones(n)
     feather = max(1.0, smoothing * min(w, h))
     temp = max(0.5, feather / 2.2)
     dtype = np.uint16 if out_dtype == "uint16" else np.float32
+    levels = multiband_levels(smoothing, (h, w))
+    # celá mozaika je v paměti (3 kanály) + pracovní pole jednoho pruhu přes celou šířku
+    margin = 2 ** (levels + 1) if blend == "multiband" else 0
+    strip_h = min(height, strip + 2 * margin)
+    require(width * height * 3 * np.dtype(dtype).itemsize
+            + width * strip_h * _STRIP_BYTES[blend], tr("mozaiku"))
     out = np.zeros((height, width, 3), dtype)
     xx = np.arange(w)[None, :]
-    levels = multiband_levels(smoothing, (h, w))
     for y0 in range(0, height, strip):
         check(cancel)
         y1 = min(height, y0 + strip)
@@ -301,7 +321,7 @@ def compose_grid(tiles: list[np.ndarray], positions: np.ndarray, smoothing: floa
             res = _compose_strip_multiband(tiles, pos, gains, y0, y1, width, height, levels)
             out[y0:y1] = (np.clip(res, 0, 1) * 65535 + 0.5).astype(np.uint16) \
                 if dtype is np.uint16 else np.clip(res, 0, 1)
-            report(progress, y1, height, "skládání mozaiky")
+            report(progress, y1, height, tr("skládání mozaiky"))
             continue
         items = []
         for t in range(n):
@@ -328,7 +348,7 @@ def compose_grid(tiles: list[np.ndarray], positions: np.ndarray, smoothing: floa
             out[y0:y1] = (np.clip(res, 0, 1) * 65535 + 0.5).astype(np.uint16)
         else:
             out[y0:y1] = np.clip(res, 0, 1)
-        report(progress, y1, height, "skládání mozaiky")
+        report(progress, y1, height, tr("skládání mozaiky"))
     return out, pos
 
 
@@ -340,12 +360,18 @@ def stitch_grid(tiles: list[np.ndarray], spec: GridSpec, smoothing: float = 0.2,
     """Sešije dlaždice (v pořadí snímání) do mozaiky; viz modul."""
     n = len(tiles)
     if n != spec.count:
-        raise ValueError(f"Mřížka {spec.rows}×{spec.cols} vyžaduje {spec.count} "
-                         f"dlaždic, ale je jich {n}.")
+        raise ValueError(tr("Mřížka {0}×{1} vyžaduje {2} dlaždic, ale je jich {3}.",
+                            spec.rows,
+                            spec.cols,
+                            spec.count,
+                            n))
     shape = tiles[0].shape
     for i, t in enumerate(tiles):
         if t.shape != shape:
-            raise ValueError(f"Dlaždice #{i} má rozměr {t.shape[:2]}, očekáváno {shape[:2]}.")
+            raise ValueError(tr("Dlaždice #{0} má rozměr {1}, očekáváno {2}.",
+                                i,
+                                t.shape[:2],
+                                shape[:2]))
     tiles = _normalized(tiles)
     nominal = nominal_positions(spec, shape[:2])
     cells = {spec.cell(i): i for i in range(n)}
@@ -371,7 +397,7 @@ def stitch_grid(tiles: list[np.ndarray], spec: GridSpec, smoothing: float = 0.2,
             else:
                 infos.append(PairInfo(i, j, dx, dy, 0.0, False))
                 eqs.append((i, j, dx, dy, _NOMINAL_WEIGHT))
-            report(est_progress, len(infos), max(n_pairs, 1), "odhad posunů")
+            report(est_progress, len(infos), max(n_pairs, 1), tr("odhad posunů"))
     positions = solve_positions(n, eqs) if eqs else nominal.copy()
     if not np.all(np.isfinite(positions)):      # degenerovaná soustava -> nominální rozložení
         positions = nominal.copy()
@@ -397,10 +423,13 @@ def check_offsets(offsets: dict[int, tuple[float, float]] | None, n_tiles: int
     checked = {}
     for idx, (ox, oy) in (offsets or {}).items():
         if not 0 <= idx < n_tiles:
-            raise ValueError(f"Ruční posun pro neexistující dlaždici #{idx} (je jich {n_tiles}).")
+            raise ValueError(tr("Ruční posun pro neexistující dlaždici #{0} (je jich {1}).",
+                                idx,
+                                n_tiles))
         if not (np.isfinite(ox) and np.isfinite(oy)):
-            raise ValueError("Ruční posun musí být konečné číslo.")
+            raise ValueError(tr("Ruční posun musí být konečné číslo."))
         if abs(ox) > MAX_OFFSET_PX or abs(oy) > MAX_OFFSET_PX:
-            raise ValueError(f"Ruční posun je příliš velký (nejvíc ±{MAX_OFFSET_PX} px).")
+            raise ValueError(tr("Ruční posun je příliš velký (nejvíc ±{0} px).",
+                                MAX_OFFSET_PX))
         checked[idx] = (float(ox), float(oy))
     return checked

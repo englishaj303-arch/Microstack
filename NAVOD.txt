@@ -1,4 +1,4 @@
-MicroStack 0.4.0 - návod ke spuštění
+MicroStack 0.4.3 - návod ke spuštění
 ====================================
 
 Co to je
@@ -27,12 +27,20 @@ Spuštění na Windows (doporučený postup)
   Nepoužívejte "activate" ani PowerShell skripty. start.bat to nepotřebuje, takže vás
   nezablokuje zásada spouštění skriptů (chyba "running scripts is disabled").
 
+Omezení velikosti
+  Největší podporovaný snímek má 400 Mpx. Program před načtením z hlavičky odhadne
+  potřebnou paměť; když není k dispozici, ohlásí to a nic nespadne.
+
 Kontrola, že vše funguje
   Z příkazové řádky (cmd) ve složce programu:
       start.bat --check
   Program otevře okno bez zobrazení a vypíše verze knihoven a výsledek ("OK: ...").
   Při chybě vypíše podrobnosti a uloží je do logu.
       start.bat --version     vypíše číslo verze
+
+Jazyk programu (čeština / angličtina)
+  Úpravy -> Předvolby -> Obecné -> Jazyk / Language. Změna se projeví po restartu programu.
+  V příkazové řádce lze jazyk zvolit volbou --lang cs|en. Anglický návod: GUIDE.en.txt.
 
 Kde jsou data programu
   Předvolby, profily kalibrace a log:   %APPDATA%\MicroStack
@@ -44,6 +52,9 @@ Rychlý začátek v programu
   Snímky přidáte přetažením z Průzkumníka přímo do okna: soubory, složky (podsložky se
   stanou dlaždicemi) i uložený projekt .mstack. Vlevo je ZDROJ (snímek vybraný v seznamu),
   vpravo VÝSLEDEK (výstup vybraný ve filmstripu dole). Ctrl+R vyrenderuje, F1 ukáže zkratky.
+  Během výpočtu je tlačítko Vyrenderovat zablokované a ukazuje průběh; zrušit ho lze
+  tlačítkem „Zrušit výpočet“ v dolní liště. Pokročilé volby (příprava snímků, mozaika)
+  jsou ve sbalovacích rámečcích pod posuvníky.
   1. Soubor -> Otevřít složku (dlaždice): složka, jejíž podsložky jsou dlaždice (Tile_1, Tile_2...),
      nebo Otevřít snímky pro jednu dlaždici.
   2. Záložka Skládání: metoda A / B / C, případně mřížka (Skládání dlaždic, nebo

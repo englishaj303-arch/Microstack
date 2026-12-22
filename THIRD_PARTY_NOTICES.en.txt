@@ -1,0 +1,31 @@
+MicroStack - licences of the libraries used
+===========================================
+
+MicroStack is distributed under the MIT licence (file LICENSE). The third-party libraries below
+are NOT copied into the MicroStack package: they are installed separately from PyPI (start.bat /
+start.sh or pip install -r requirements.txt) under their own licences. The data come from the
+metadata of the installed packages (December 2026).
+
+  numpy                   BSD-3-Clause (and small parts 0BSD, MIT, Zlib, CC0-1.0)
+                          https://numpy.org
+  opencv-python-headless  Apache-2.0 (OpenCV code; the wheel contains other libraries, e.g.
+                          FFmpeg under LGPL - see the licences inside the package)
+                          https://opencv.org
+  tifffile                BSD-3-Clause
+                          https://github.com/cgohlke/tifffile
+  imagecodecs             BSD-3-Clause (the wheel contains codecs under their own licences)
+                          https://github.com/cgohlke/imagecodecs
+  PySide6 (Qt for Python) LGPL-3.0-only or GPL-2.0-only or GPL-3.0-only (or a commercial
+                          licence from The Qt Company)
+                          https://doc.qt.io/qtforpython-6/
+
+Notes
+-----
+* PySide6 / Qt is under the LGPL. MicroStack neither includes nor modifies it; you install it
+  yourself and may replace it. If you distribute MicroStack as a bundle with the libraries
+  (e.g. PyInstaller), you must meet the LGPL terms or use a commercial Qt licence. Have this
+  checked legally in that case.
+* The interface layout is inspired by Helicon Focus, but none of its code, icons or images were
+  taken; all MicroStack icons are drawn by code. "Helicon Focus" is a trademark of its owner.
+* Library licences may change in new versions; the one in the installed package applies
+  (pip show <package>).

@@ -39,6 +39,14 @@ QTreeWidget::item {{ padding: 2px 0; }}
 QTreeWidget::item:selected, QListWidget::item:selected {{ background: #7a7a7a; color: white; }}
 QTreeWidget::item:selected:!active {{ background: #6a6a6a; }}
 QTreeWidget::branch {{ background: transparent; }}
+QTreeWidget::branch:selected {{ background: #7a7a7a; }}
+QTreeWidget::branch:selected:!active {{ background: #6a6a6a; }}
+QToolButton#rollHeader {{ background: #444444; border: 1px solid #5e5e5e; border-radius: 2px;
+    padding: 4px 6px; text-align: left; }}
+QToolButton#rollHeader:hover {{ background: #4c4c4c; }}
+QToolButton#rollHeader:checked {{ background: #484848; }}
+QLabel#busyOverlay {{ background: rgba(35, 35, 35, 175); color: white; font-size: 16px;
+    border: 0; }}
 QHeaderView::section {{ background: #444; color: {TEXT}; border: 0; padding: 3px; }}
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     background: #333333; border: 1px solid #6a6a6a; border-radius: 2px; padding: 2px 4px; }}

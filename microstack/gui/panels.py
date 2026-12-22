@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -24,8 +23,10 @@ from PySide6.QtWidgets import (
 
 from ..calibration import CalibrationStore
 from ..grid import GridSpec
+from ..i18n import tr
 from ..pipeline import StackConfig
 from ..retouch import Brush
+from .collapsible import CollapsibleBox
 
 
 def _slider_spin(minimum: int, maximum: int, value: int,
@@ -47,16 +48,15 @@ def _slider_spin(minimum: int, maximum: int, value: int,
 
 
 class RenderingPanel(QWidget):
-    renderRequested = Signal()
-
     def __init__(self):
         super().__init__()
         self._flat_bg = "bright"        # bez ovládacího prvku; zachová se z projektu
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Metoda skládání:"))
+        lay.addWidget(QLabel(tr("Metoda skládání:")))
         self.methods = QButtonGroup(self)
-        for key, text in (("A", "Metoda A (vážený průměr)"), ("B", "Metoda B (hloubková mapa)"),
-                          ("C", "Metoda C (pyramida)")):
+        for key, text in (("A", tr("Metoda A (vážený průměr)")), ("B",
+                                                                  tr("Metoda B (hloubková mapa)")),
+                          ("C", tr("Metoda C (pyramida)"))):
             radio = QRadioButton(text)
             radio.setProperty("key", key)
             radio.setChecked(key == "C")
@@ -64,49 +64,55 @@ class RenderingPanel(QWidget):
             lay.addWidget(radio)
         form = QFormLayout()
         box, self.radius = _slider_spin(0, 50, 8)
-        self.radius.setToolTip("Metody A a B: poloměr okolí (px), v němž se hodnotí ostrost.\n"
-                               "Větší = klidnější výsledek, ale rozmazanější hrany.\n"
-                               "Metoda C ho nepoužívá.")
-        form.addRow("Poloměr:", box)
+        self.radius.setToolTip(tr("Metody A a B: poloměr okolí (px), v němž se hodnotí "
+                                  "ostrost.\nVětší = klidnější výsledek, ale rozmazanější "
+                                  "hrany.\nMetoda C ho nepoužívá."))
+        form.addRow(tr("Poloměr:"), box)
         box, self.smoothing = _slider_spin(0, 50, 4)
-        self.smoothing.setToolTip("Metody A a B: vyhlazení váhových map mezi snímky.\n"
-                                  "Větší = plynulejší přechody, menší = přesnější ostré hrany.")
-        form.addRow("Vyhlazení:", box)
+        self.smoothing.setToolTip(tr("Metody A a B: vyhlazení váhových map mezi "
+                                     "snímky.\nVětší = plynulejší přechody, menší = přesnější "
+                                     "ostré hrany."))
+        form.addRow(tr("Vyhlazení:"), box)
         lay.addLayout(form)
 
-        pre = QGroupBox("Příprava snímků")
+        pre = QWidget()
         pform = QFormLayout(pre)
-        self.align = QCheckBox("Zarovnat snímky")
-        self.align.setToolTip("Vyrovná posun a změnu měřítka mezi snímky stacku (focus breathing).")
+        pform.setContentsMargins(8, 6, 8, 6)
+        self.align = QCheckBox(tr("Zarovnat snímky"))
+        self.align.setToolTip(tr("Vyrovná posun a změnu měřítka mezi snímky stacku (focus "
+                                 "breathing)."))
         self.align.setChecked(True)
         self.motion = QComboBox()
         self.motion.addItems(["affine", "euclidean", "translation"])
-        self.sort = QCheckBox("Automaticky seřadit snímky")
-        self.sort.setToolTip("Seřadí snímky podle polohy zaostření; použij, když názvy souborů "
-                             "neodpovídají pořadí snímání.")
+        self.sort = QCheckBox(tr("Automaticky seřadit snímky"))
+        self.sort.setToolTip(tr("Seřadí snímky podle polohy zaostření; použij, když názvy "
+                                "souborů neodpovídají pořadí snímání."))
         self.flat = QComboBox()
-        self.flat.setToolTip("off = bez korekce; auto = pozadí se odhadne ze snímků; "
-                             "reference = použije se snímek prázdného pozadí.")
+        self.flat.setToolTip(tr("off = bez korekce; auto = pozadí se odhadne ze snímků; "
+                                "reference = použije se snímek prázdného pozadí."))
         self.flat.addItems(["off", "auto", "reference"])
         self.flat_path = QLineEdit()
-        self.flat_path.setPlaceholderText("snímek prázdného pozadí")
+        self.flat_path.setPlaceholderText(tr("snímek prázdného pozadí"))
         browse = QPushButton("…")
         browse.clicked.connect(self._browse_flat)
         row = QHBoxLayout()
         row.addWidget(self.flat_path, 1)
         row.addWidget(browse)
         pform.addRow(self.align)
-        pform.addRow("Pohyb:", self.motion)
+        pform.addRow(tr("Pohyb:"), self.motion)
         pform.addRow(self.sort)
-        pform.addRow("Korekce osvětlení:", self.flat)
+        pform.addRow(tr("Korekce osvětlení:"), self.flat)
         pform.addRow(row)
-        lay.addWidget(pre)
+        self.prep_box = CollapsibleBox(tr("Příprava snímků"), pre)
+        lay.addWidget(self.prep_box)
 
-        self.grid_box = QGroupBox("Skládání dlaždic (mřížka, 16 bitů)")
-        self.grid_box.setCheckable(True)
+        self.grid_box = QCheckBox(tr("Skládat dlaždice do mozaiky (mřížka, 16 bitů)"))
         self.grid_box.setChecked(False)
         self.grid_box.toggled.connect(self._grid_toggled)
-        gform = QFormLayout(self.grid_box)
+        self.grid_fields = QWidget()
+        self.grid_fields.setEnabled(False)
+        gform = QFormLayout(self.grid_fields)
+        gform.setContentsMargins(0, 4, 0, 0)
         self.rows, self.cols = QSpinBox(), QSpinBox()
         for s in (self.rows, self.cols):
             s.setRange(1, 50)
@@ -116,39 +122,56 @@ class RenderingPanel(QWidget):
             s.setSuffix(" %")
             s.setValue(20)
         self.order = QComboBox()
-        for label, key in (("Hadovitě (snake)", "snake"), ("Po řádcích (raster)", "raster")):
+        for label, key in ((tr("Hadovitě (snake)"), "snake"), (tr("Po řádcích (raster)"),
+                                                               "raster")):
             self.order.addItem(label, key)
-        self.auto_grid = QCheckBox("Zjistit mřížku automaticky")
-        self.auto_grid.setToolTip("Rozměry mřížky, pořadí snímání a překryv se odhadnou z obsahu "
-                                  "dlaždic.\nNa hladkém pozadí bez textury to nemusí vyjít.")
+        self.auto_grid = QCheckBox(tr("Zjistit mřížku automaticky"))
+        self.auto_grid.setToolTip(tr("Rozměry mřížky, pořadí snímání a překryv se odhadnou z "
+                                     "obsahu dlaždic.\nNa hladkém pozadí bez textury to "
+                                     "nemusí vyjít."))
         self.auto_grid.toggled.connect(self._auto_toggled)
         self.blend = QComboBox()
-        for label, key in (("Vážený průměr (softmax)", "softmax"),
-                           ("Laplaceova pyramida (multiband)", "multiband")):
+        for label, key in ((tr("Vážený průměr (softmax)"), "softmax"),
+                           (tr("Laplaceova pyramida (multiband)"), "multiband")):
             self.blend.addItem(label, key)
-        self.blend.setToolTip("Laplaceova pyramida: jas pozadí se prolne plynule na široké ploše, "
-                              "ostré hrany zůstanou ostré. Je pomalejší.")
+        self.blend.setToolTip(tr("Laplaceova pyramida: jas pozadí se prolne plynule na "
+                                 "široké ploše, ostré hrany zůstanou ostré. Je pomalejší."))
         gform.addRow(self.auto_grid)
-        gform.addRow("Řádky:", self.rows)
-        gform.addRow("Sloupce:", self.cols)
-        gform.addRow("Překryv řádků:", self.ov_rows)
-        gform.addRow("Překryv sloupců:", self.ov_cols)
-        gform.addRow("Pořadí snímání:", self.order)
-        gform.addRow("Prolnutí švů:", self.blend)
-        lay.addWidget(self.grid_box)
-
-        buttons = QHBoxLayout()
-        reset = QPushButton("Obnovit výchozí")
-        reset.clicked.connect(self.reset)
-        render = QPushButton("Vyrenderovat")
-        render.clicked.connect(self.renderRequested.emit)
-        buttons.addWidget(reset)
-        buttons.addStretch(1)
-        buttons.addWidget(render)
-        lay.addLayout(buttons)
+        gform.addRow(tr("Řádky:"), self.rows)
+        gform.addRow(tr("Sloupce:"), self.cols)
+        gform.addRow(tr("Překryv řádků:"), self.ov_rows)
+        gform.addRow(tr("Překryv sloupců:"), self.ov_cols)
+        gform.addRow(tr("Pořadí snímání:"), self.order)
+        gform.addRow(tr("Prolnutí švů:"), self.blend)
+        mosaic = QWidget()
+        mlay = QVBoxLayout(mosaic)
+        mlay.setContentsMargins(8, 6, 8, 6)
+        mlay.addWidget(self.grid_box)
+        mlay.addWidget(self.grid_fields)
+        self.mosaic_box = CollapsibleBox(tr("Skládání dlaždic (mozaika)"), mosaic)
+        lay.addWidget(self.mosaic_box)
         lay.addStretch(1)
+        for signal in (self.align.toggled, self.grid_box.toggled, self.auto_grid.toggled,
+                       self.flat.currentIndexChanged, self.sort.toggled):
+            signal.connect(self._update_titles)
+        self._update_titles()
+
+    def _update_titles(self, *_args) -> None:
+        """Záhlaví rollboxů ukazují stav i ve sbaleném stavu."""
+        prep = [tr("zarovnání") if self.align.isChecked() else tr("bez zarovnání")]
+        if self.flat.currentText() != "off":
+            prep.append(tr("korekce osvětlení"))
+        if self.sort.isChecked():
+            prep.append(tr("řazení"))
+        self.prep_box.set_title(tr("Příprava snímků: {0}",
+                                   ', '.join(prep)))
+        grid = tr("zapnuto") + (tr(" (automaticky)") if self.auto_grid.isChecked() else "") \
+            if self.grid_box.isChecked() else tr("vypnuto")
+        self.mosaic_box.set_title(tr("Skládání dlaždic: {0}",
+                                     grid))
 
     def _grid_toggled(self, on: bool) -> None:
+        self.grid_fields.setEnabled(on)
         if on and self.rows.value() == 1 and self.cols.value() == 1:
             self.rows.setValue(2)           # mřížka 1×1 nic neskládá
             self.cols.setValue(2)
@@ -173,8 +196,8 @@ class RenderingPanel(QWidget):
             combo.setCurrentIndex(idx)
 
     def _browse_flat(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Snímek prázdného pozadí", "",
-                                              "Obrázky (*.tif *.tiff *.png *.jpg *.jpeg)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("Snímek prázdného pozadí"), "",
+                                              tr("Obrázky (*.tif *.tiff *.png *.jpg *.jpeg)"))
         if path:
             self.flat_path.setText(path)
             self.flat.setCurrentText("reference")
@@ -208,6 +231,8 @@ class RenderingPanel(QWidget):
         self._set_combo(self.blend, cfg.blend)
         self.grid_box.setChecked(grid is not None)
         self.auto_grid.setChecked(grid is not None and grid.auto)
+        if grid is not None:
+            self.mosaic_box.set_expanded(True)            # projekt s mozaikou ukáže její nastavení
         if grid is not None and not grid.auto:
             self.rows.setValue(grid.rows)
             self.cols.setValue(grid.cols)
@@ -242,39 +267,39 @@ class RetouchingPanel(QWidget):
     def __init__(self):
         super().__init__()
         lay = QVBoxLayout(self)
-        self.paint_button = QPushButton("Štětec (malovat do výsledku)")
+        self.paint_button = QPushButton(tr("Štětec (malovat do výsledku)"))
         self.paint_button.setCheckable(True)
         self.paint_button.toggled.connect(self.paintToggled.emit)
         lay.addWidget(self.paint_button)
-        lay.addWidget(QLabel("Zdrojový snímek:"))
+        lay.addWidget(QLabel(tr("Zdrojový snímek:")))
         self.frames = QListWidget()
         self.frames.setMaximumHeight(130)
         lay.addWidget(self.frames)
-        self.use_other = QCheckBox("Použít jiný výstup jako zdroj")
+        self.use_other = QCheckBox(tr("Použít jiný výstup jako zdroj"))
         self.other = QComboBox()
         lay.addWidget(self.use_other)
         lay.addWidget(self.other)
         form = QFormLayout()
         box, self.size = _slider_spin(5, 500, 60, " px")
-        form.addRow("Velikost štětce:", box)
+        form.addRow(tr("Velikost štětce:"), box)
         box, self.hardness = _slider_spin(0, 100, 50, " %")
-        self.hardness.setToolTip("100 % = ostrý okraj štětce, 0 % = plynulý přechod.")
-        form.addRow("Tvrdost štětce:", box)
+        self.hardness.setToolTip(tr("100 % = ostrý okraj štětce, 0 % = plynulý přechod."))
+        form.addRow(tr("Tvrdost štětce:"), box)
         box, self.tolerance = _slider_spin(1, 100, 100, " %")
-        self.tolerance.setToolTip("100 % = štětec přepíše vše; menší hodnota přepíše jen místa, "
-                                  "kde se zdroj málo liší od výsledku.")
-        form.addRow("Tolerance barvy:", box)
+        self.tolerance.setToolTip(tr("100 % = štětec přepíše vše; menší hodnota přepíše jen "
+                                     "místa, kde se zdroj málo liší od výsledku."))
+        form.addRow(tr("Tolerance barvy:"), box)
         box, self.brightness = _slider_spin(-100, 100, 0, " %")
-        form.addRow("Jas:", box)
+        form.addRow(tr("Jas:"), box)
         lay.addLayout(form)
-        self.show_depth = QCheckBox("Zobrazit hloubkovou mapu")
-        self.show_source = QCheckBox("Zobrazit mapu zdrojů")
+        self.show_depth = QCheckBox(tr("Zobrazit hloubkovou mapu"))
+        self.show_source = QCheckBox(tr("Zobrazit mapu zdrojů"))
         self.show_depth.toggled.connect(lambda on: self._mode_toggled("depth", on))
         self.show_source.toggled.connect(lambda on: self._mode_toggled("source", on))
         lay.addWidget(self.show_depth)
         lay.addWidget(self.show_source)
         row = QHBoxLayout()
-        self.undo_button, self.redo_button = QPushButton("Zpět"), QPushButton("Znovu")
+        self.undo_button, self.redo_button = QPushButton(tr("Zpět")), QPushButton(tr("Znovu"))
         self.undo_button.clicked.connect(self.undoRequested.emit)
         self.redo_button.clicked.connect(self.redoRequested.emit)
         self.undo_button.setEnabled(False)
@@ -341,21 +366,30 @@ class TextScalePanel(QWidget):
         lay = QVBoxLayout(self)
         form = QFormLayout()
         self.profile = QComboBox()
-        self.profile.addItem("(ruční hodnota)")
+        self.profile.addItem(tr("(ruční hodnota)"))
         self.profile.addItems(sorted(store.profiles))
         self.um = QDoubleSpinBox()
         self.um.setDecimals(4)
         self.um.setRange(0.0001, 1000.0)
         self.um.setValue(1.0)
         self.um.setSuffix(" µm/px")
+        self._um_known = False          # výchozí 1,0 není kalibrace
+        self.um.valueChanged.connect(self._um_edited)
         self.profile.currentTextChanged.connect(self._profile_changed)
-        form.addRow("Objektiv:", self.profile)
-        form.addRow("Měřítko:", self.um)
+        form.addRow(tr("Objektiv:"), self.profile)
+        form.addRow(tr("Měřítko:"), self.um)
         lay.addLayout(form)
-        button = QPushButton("Vložit měřítko do vybraného výstupu")
+        button = QPushButton(tr("Vložit měřítko do vybraného výstupu"))
         button.clicked.connect(lambda: self.scaleRequested.emit(self.um.value()))
         lay.addWidget(button)
         lay.addStretch(1)
+
+    def _um_edited(self, _value: float) -> None:
+        self._um_known = True
+
+    def current_um(self) -> float | None:
+        """Měřítko µm/px z profilu nebo zadané ručně; None = nekalibrováno."""
+        return self.um.value() if self.current_profile() or self._um_known else None
 
     def _profile_changed(self, name: str) -> None:
         if name in self.store.profiles:
@@ -365,7 +399,7 @@ class TextScalePanel(QWidget):
         self.store = store
         current = self.profile.currentText()
         self.profile.clear()
-        self.profile.addItem("(ruční hodnota)")
+        self.profile.addItem(tr("(ruční hodnota)"))
         self.profile.addItems(sorted(store.profiles))
         if current in store.profiles:
             self.profile.setCurrentText(current)
@@ -377,8 +411,10 @@ class TextScalePanel(QWidget):
     def set_scale(self, um_per_px: float | None, profile: str | None) -> None:
         if profile and profile in self.store.profiles:
             self.profile.setCurrentText(profile)
-        if um_per_px:
-            self.um.setValue(um_per_px)
+        else:
+            self.profile.setCurrentIndex(0)           # ruční hodnota
+        self.um.setValue(um_per_px or 1.0)
+        self._um_known = bool(um_per_px)
 
 
 class SavingPanel(QWidget):
@@ -394,13 +430,13 @@ class SavingPanel(QWidget):
         self.bits = QComboBox()
         self.bits.addItems(["16", "8"])
         self.fmt.currentTextChanged.connect(self._on_fmt_changed)
-        form.addRow("Formát:", self.fmt)
-        form.addRow("Bitová hloubka:", self.bits)
+        form.addRow(tr("Formát:"), self.fmt)
+        form.addRow(tr("Bitová hloubka:"), self.bits)
         lay.addLayout(form)
-        one = QPushButton("Uložit vybraný výstup")
+        one = QPushButton(tr("Uložit vybraný výstup"))
         one.clicked.connect(lambda: self.saveSelected.emit(self.fmt.currentText(),
                                                            int(self.bits.currentText())))
-        everything = QPushButton("Uložit všechny výstupy")
+        everything = QPushButton(tr("Uložit všechny výstupy"))
         everything.clicked.connect(lambda: self.saveAll.emit(self.fmt.currentText(),
                                                              int(self.bits.currentText())))
         lay.addWidget(one)

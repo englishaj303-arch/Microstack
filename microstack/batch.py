@@ -9,6 +9,7 @@ from pathlib import Path
 from .atomic import atomic_target
 from .files import safe_name
 from .grid import GridSpec
+from .i18n import tr
 from .pipeline import StackConfig, build_groups, run_project, save_project
 from .project import project_from_run, save_project_file
 from .tasks import CancelToken, report
@@ -48,7 +49,7 @@ def run_batch(jobs: list[BatchJob], progress=None, cancel: CancelToken | None = 
         try:
             groups = build_groups(job.mode, job.input_dir, job.per_group, job.gap)
             if not groups:
-                raise ValueError("Ve vstupní složce nebyly nalezeny žádné snímky.")
+                raise ValueError(tr("Ve vstupní složce nebyly nalezeny žádné snímky."))
 
             def inner(frac, _t, text="", k=k, name=job.name):
                 report(progress, (k + frac) / total, 1.0, f"{name}: {text}")
@@ -65,7 +66,7 @@ def run_batch(jobs: list[BatchJob], progress=None, cancel: CancelToken | None = 
         except Exception as exc:  # noqa: BLE001 – hranice izolace jedné dávkové úlohy
             results.append(BatchResult(job.name, "failed", 0, time.monotonic() - t0,
                                        {"job": f"{type(exc).__name__}: {exc}"}))
-    report(progress, 1.0, 1.0, "dávka dokončena")
+    report(progress, 1.0, 1.0, tr("dávka dokončena"))
     return results
 
 
